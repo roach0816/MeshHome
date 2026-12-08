@@ -1,0 +1,8 @@
+# ZephCore native-Linux preset manifest — schema in zephcore/scripts/board_manifest.py
+# Built by MeshHome (deploy/zephcore/build.sh), not part of ZephCore's own releases.
+target: native_sim/native/64
+linux:
+  host: aarch64
+  cross_compile: /usr/bin/aarch64-linux-gnu-
+release:
+  roles: [companion]

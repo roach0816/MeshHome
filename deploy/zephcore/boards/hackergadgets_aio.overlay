@@ -1,0 +1,62 @@
+/*
+ * SPDX-License-Identifier: MIT
+ *
+ * HackerGadgets RPi-AIO HAT (RTL-SDR + LoRa + GPS + RTC) for Raspberry Pi: SX1262 on SPI1.
+ * Auto-paired with hackergadgets_aio.conf. Defines the native_linux SPI/GPIO controllers and the
+ * SX1262 node on top of linux_common.overlay's platform infra.
+ *
+ * Pins per HackerGadgets' RPi-AIO instructions (their meshtasticd Lora: block), BCM numbering:
+ *   SPI   = /dev/spidev1.0 (SPI1; CE0 = GPIO 18, hardware CS: needs dtoverlay=spi1-1cs)
+ *   DIO1  = GPIO 26
+ *   BUSY  = GPIO 24
+ *   RESET = GPIO 25
+ *   DIO2 drives the antenna RF switch (DIO2_AS_RF_SWITCH);
+ *   DIO3 powers a 1.8V TCXO (DIO3_TCXO_VOLTAGE: true).
+ *   No RXEN/TXEN and no enable pins.
+ *
+ * gpiochip0 is the header on a Pi 2/3/4/Zero 2. On a Pi 5 pass --lora-gpio-chip (MeshHome's
+ * radio-hat-run finds the right chip at every start); the spidev path can be overridden the same
+ * way with --lora-spidev.
+ */
+
+#include <zephyr/dt-bindings/gpio/gpio.h>
+#include <zephyr/dt-bindings/lora/sx126x.h>
+
+/ {
+	aliases {
+		lora0 = &lora_sx1262;
+	};
+
+	zephcore_gpio0: zephcore_gpio0 {
+		status = "okay";
+		compatible = "zephcore,gpio-native-linux";
+		gpio-controller;
+		gpio-chip = "/dev/gpiochip0";
+		ngpios = <64>;
+		#gpio-cells = <2>;
+	};
+
+	zephcore_spi0: zephcore_spi0 {
+		status = "okay";
+		compatible = "zephcore,spi-native-linux";
+		spi-dev = "/dev/spidev1.0";
+		clock-frequency = <2000000>;
+		spi-mode = <0>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		/* CS is spidev1.0's hardware CE0 (BCM GPIO 18), owned by the kernel SPI1 controller:
+		 * no cs-gpios. */
+
+		lora_sx1262: lora@0 {
+			compatible = "semtech,sx1262";
+			reg = <0>;
+			spi-max-frequency = <2000000>;
+			reset-gpios = <&zephcore_gpio0 25 GPIO_ACTIVE_LOW>;
+			busy-gpios  = <&zephcore_gpio0 24 GPIO_ACTIVE_HIGH>;
+			dio1-gpios  = <&zephcore_gpio0 26 GPIO_ACTIVE_HIGH>;
+			dio2-tx-enable;
+			dio3-tcxo-voltage = <SX126X_DIO3_TCXO_1V8>;
+			tcxo-power-startup-delay-ms = <5>;
+		};
+	};
+};

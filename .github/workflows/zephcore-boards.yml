@@ -1,0 +1,56 @@
+name: ZephCore for more radio HATs
+
+# Builds ZephCore (MeshCore for Linux, MIT licence) for the radio HATs that ZephCore's own releases
+# don't cover (deploy/zephcore/boards), from the ZephCore release pinned in
+# deploy/native/zephcore.lock, and publishes the binaries on the pre-release
+# "zephcore-<ZEPHCORE_VERSION>". A pre-release is never GitHub's "latest" release, which installs
+# update from. Run it by hand after changing the presets or the pin, then copy the SHA-256 it prints
+# into zephcore.lock.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: meshhome
+      - name: The pinned ZephCore release
+        id: lock
+        run: |
+          . meshhome/deploy/native/zephcore.lock
+          echo "version=$ZEPHCORE_VERSION" >>"$GITHUB_OUTPUT"
+          git clone --quiet --branch "$ZEPHCORE_VERSION" --depth 1 https://github.com/liquidraver/ZephCore.git zc
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r zc/requirements.txt
+      - name: Zephyr workspace for ZephCore
+        uses: zephyrproject-rtos/action-zephyr-setup@be8136a8bba01580485d98b7ad2d32477c36a49a # v1.0.15
+        with:
+          base-path: zc
+          app-path: zephcore
+          toolchains: arm-zephyr-eabi
+          sdk-version: 1.0.1
+          enable-ccache: "false"
+      - name: aarch64 compilers (native-Linux presets are cross-compiled)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+      - name: Build
+        run: bash meshhome/deploy/zephcore/build.sh zc dist-zephcore
+      - name: Publish on the pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: zephcore-${{ steps.lock.outputs.version }}
+        run: |
+          cd meshhome
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --prerelease --latest=false --title "ZephCore ${{ steps.lock.outputs.version }} for more radio HATs" \
+              --notes "ZephCore (https://github.com/liquidraver/ZephCore, MIT licence) ${{ steps.lock.outputs.version }}, built by MeshHome for the radio HATs in deploy/zephcore/boards. MeshHome's installer downloads these and checks their SHA-256 (deploy/native/zephcore.lock)."
+          gh release upload "$TAG" ../dist-zephcore/* --clobber
+          cat ../dist-zephcore/SHA256SUMS >>"$GITHUB_STEP_SUMMARY"
