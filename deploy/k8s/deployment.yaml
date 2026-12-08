@@ -22,7 +22,7 @@ spec:
       containers:
         - name: app
           # Pinned to a commit SHA by CI on every build of main. Never use :latest here.
-          image: ghcr.io/roach0816/meshhome:77ca7c6eeb01857d1725e3656cccc8760d250b0b
+          image: ghcr.io/roach0816/meshhome:df38439ab9648aa4a1608118b0e4a923c0d21174
           imagePullPolicy: IfNotPresent
           env:
             - name: POSTGRES_PASSWORD
