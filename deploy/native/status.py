@@ -523,7 +523,8 @@ def check_radio_hat(r: Report, snap: dict | None) -> None:
         "Hardware",
         f"{model or 'unknown computer'} · HAT: {product or 'not reported'}",
     )
-    if model and not product:
+    aio = st.get("hat_model") == "hackergadgets-aio"
+    if model and not product and not aio:  # the RPi-AIO may not identify itself
         r.row(
             WARN,
             "HAT identity",
@@ -546,20 +547,22 @@ def check_radio_hat(r: Report, snap: dict | None) -> None:
         ).removeprefix("zephcore-")
     except OSError:
         pass
+    current = current.split("+")[0]  # VERSION+MODEL: the build for a HAT other than the RAK6421
     pinned = st.get("pinned_version")
     text = f"ZephCore {current or '?'}"
     if pinned and current and pinned != current:
         text += f" (this release pins {pinned}: sudo {CLI} update)"
     r.row(OK if current else BAD, "Software", text)
 
-    spi = os.path.exists("/dev/spidev0.0")
+    spidev = "/dev/spidev1.0" if aio else "/dev/spidev0.0"
+    spi = os.path.exists(spidev)
     if spi:
-        r.row(OK, "SPI", "/dev/spidev0.0 present")
+        r.row(OK, "SPI", f"{spidev} present")
     else:
         r.row(
             BAD,
             "SPI",
-            "no SPI device (/dev/spidev0.0)",
+            f"no SPI device ({spidev})",
             "SPI is off, or the Pi has not restarted since it was turned on. Restart it: sudo reboot",
         )
 

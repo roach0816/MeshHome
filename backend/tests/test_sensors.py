@@ -207,7 +207,7 @@ async def test_sensors_api_and_history(client, native):
     r = await client.get("/api/sensors")
     assert r.status_code == 200
     body = r.json()
-    assert set(body) == {"available", "environment", "gnss", "config"} and body["available"] is True
+    assert set(body) == {"available", "environment", "gnss", "clock", "config"} and body["available"] is True
     assert body["config"]["environment"] is True
 
     r = await client.put(
@@ -349,3 +349,21 @@ def test_gnss_device_on_a_pi5(tmp_path):
     assert gnss_device_for("/dev/serial0", str(pi4)) == "/dev/serial0"
     assert gnss_device_for("/dev/ttyUSB0", str(pi5)) == "/dev/ttyUSB0"  # chosen by hand: kept
     assert gnss_device_for("/dev/serial0", str(tmp_path / "missing")) == "/dev/serial0"
+
+
+def test_battery_backed_clock(tmp_path):
+    from app.services.sensors import read_clock
+
+    assert read_clock(str(tmp_path))["status"] == "not_found"
+    rtc = tmp_path / "rtc0"
+    rtc.mkdir()
+    (rtc / "name").write_text("rtc-pcf85063 1-0051\n")
+    # The driver refuses to read a time it doesn't hold (never set, or the battery ran out).
+    assert read_clock(str(tmp_path)) == {"status": "not_set", "name": "rtc-pcf85063 1-0051", "offset_s": None}
+    (rtc / "since_epoch").write_text("1796700000\n")
+    assert read_clock(str(tmp_path), now=1796700002.4) == {
+        "status": "ok",
+        "name": "rtc-pcf85063 1-0051",
+        "offset_s": -2,
+    }
+    assert read_clock(str(tmp_path), now=1796690000)["status"] == "off_time"

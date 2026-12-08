@@ -1,4 +1,8 @@
-"""The optional radio HAT on a native Raspberry Pi install (RAK6421 + RAK13300, run by ZephCore).
+"""The optional radio HAT on a native Raspberry Pi install, run by ZephCore (MeshCore) or meshtasticd.
+
+Two HATs: the RAKwireless RAK6421 WisMesh Pi HAT (a RAK13300/RAK13302 on SPI0) and the
+HackerGadgets RPi-AIO (an SX1262 on SPI1, with a GPS on the serial port and a PCF85063A clock on
+I2C, which the installer sets up with it).
 
 The root helper (`install.sh`) installs ZephCore as the `meshhome-radio` service and
 reports what it did in <state dir>/radio-hat.json. This module combines that file with what any
@@ -36,9 +40,12 @@ SERVICE = (
     else "meshhome-radio"
 )
 STATUS_FILE = "radio-hat.json"
-SPIDEV = "/dev/spidev0.0"
+# The HATs MeshHome sets up, and their radio's SPI device (the RAK6421's IO slot 1).
+HAT_MODELS = {"rak6421": "RAK6421 WisMesh Pi HAT", "hackergadgets-aio": "HackerGadgets RPi-AIO HAT"}
+SPIDEVS = {"rak6421": "spidev0.0", "hackergadgets-aio": "spidev1.0"}
 # The app runs with PrivateDevices=true, so its /dev never has the SPI device; sysfs still shows it.
-SPIDEV_SYSFS = "/sys/class/spidev/spidev0.0"
+SPIDEV_SYSFS_DIR = "/sys/class/spidev"
+DEV_DIR = "/dev"
 ACTIVE_STATES = {"checking", "installing", "rebooting"}
 STALE_AFTER = 15 * 60
 
@@ -81,6 +88,26 @@ def board(model: str | None) -> str | None:
 def hat_product() -> str | None:
     product, vendor = _read("/proc/device-tree/hat/product"), _read("/proc/device-tree/hat/vendor")
     return f"{product} ({vendor})" if product and vendor else product
+
+
+def detected_model(product: str | None) -> str | None:
+    """The HAT its EEPROM names (the RPi-AIO may not report one)."""
+    p = (product or "").lower()
+    if "hackergadgets" in p or "rpi-aio" in p:
+        return "hackergadgets-aio"
+    if "rak" in p or "wismesh" in p:
+        return "rak6421"
+    return None
+
+
+def spi_present(model: str) -> bool:
+    """The HAT's SPI device exists (SPI is on, after the restart that turns it on)."""
+    dev = SPIDEVS.get(model, SPIDEVS["rak6421"])
+    return (
+        os.path.exists(os.path.join(SPIDEV_SYSFS_DIR, dev))
+        or os.path.exists(os.path.join(DEV_DIR, dev))
+        or _test_mode()
+    )
 
 
 # Release layout: <release>/app and <release>/deploy; repository layout: <repo>/backend/app.
@@ -173,15 +200,23 @@ def firmware(st: dict[str, Any] | None = None) -> str:
     return fw if fw in FIRMWARES else "meshcore"
 
 
-def _reasons(model: str | None, glibc: str | None, min_glibc: str | None) -> dict[str, str | None]:
-    """Why each firmware can't be set up here (None: it can)."""
+def _reasons(
+    model: str | None, glibc: str | None, lock: dict[str, str], hat: str = "rak6421"
+) -> dict[str, str | None]:
+    """Why each firmware can't be set up on this HAT here (None: it can)."""
+    min_glibc = lock.get("ZEPHCORE_MIN_GLIBC")
     if not native():
         common = "The radio HAT is available on Raspberry Pi installs made with install.sh."
     elif not board(model):
-        common = "The RAK6421 radio HAT works on a Raspberry Pi 4 or 5."
+        common = "The radio HAT works on a Raspberry Pi 4 or 5."
     else:
         common = None
     meshcore = common
+    if meshcore is None and hat == "hackergadgets-aio" and not lock.get("ZEPHCORE_HGAIO_SHA256"):
+        meshcore = (
+            "ZephCore (MeshCore) for the HackerGadgets RPi-AIO HAT is not published for this release "
+            "yet. Choose Meshtastic for now."
+        )
     if meshcore is None and glibc and min_glibc and _version(glibc) < _version(min_glibc):
         meshcore = (
             "The radio software (ZephCore) needs Raspberry Pi OS 13 “Trixie” or Debian 13 "
@@ -196,15 +231,24 @@ def _reasons(model: str | None, glibc: str | None, min_glibc: str | None) -> dic
     return {"meshcore": meshcore, "meshtastic": meshtastic}
 
 
+def hat_model(st: dict[str, Any], product: str | None) -> str:
+    """The HAT set up (or last being set up), else the one its EEPROM names, else the RAK6421."""
+    m = st.get("hat_model")
+    return m if m in HAT_MODELS else detected_model(product) or "rak6421"
+
+
 async def info() -> dict[str, Any]:
     model = pi_model()
     st = status_file() or {}
     fw = firmware(st)
+    product = hat_product()
+    hat = hat_model(st, product)
     svc = await service_state(MESHTASTIC_SERVICE if fw == "meshtastic" else SERVICE) if native() else {}
-    spi = os.path.exists(SPIDEV_SYSFS) or os.path.exists(SPIDEV) or _test_mode()
+    spi = spi_present(hat)
     lock = pinned()
-    glibc, min_glibc = glibc_version(), lock.get("ZEPHCORE_MIN_GLIBC")
-    reasons = _reasons(model, glibc, min_glibc)
+    glibc = glibc_version()
+    by_model = {m: _reasons(model, glibc, lock, m) for m in HAT_MODELS}
+    reasons = dict(by_model[hat])
     if st.get("state") == "unsupported" and st.get("message"):
         reasons[fw] = st.get("message")
     reason = reasons[fw] if fw == "meshtastic" else reasons["meshcore"]
@@ -236,10 +280,26 @@ async def info() -> dict[str, Any]:
         "meshtastic_version": st.get("meshtastic_version"),
         "meshtastic_module": st.get("meshtastic_module"),
         "meshtastic_slot": st.get("meshtastic_slot"),
+        # Which HAT: the one set up, else the one its EEPROM names (detected_model), else the
+        # RAK6421. Each can be chosen for a new setup, with its own firmware availability.
+        "hat_model": hat,
+        "hat_model_name": HAT_MODELS[hat],
+        "detected_model": detected_model(product),
+        "hat_models": [
+            {
+                "id": m,
+                "name": name,
+                "available_firmware": {k: v is None for k, v in by_model[m].items()},
+                "unavailable_reasons": by_model[m],
+            }
+            for m, name in HAT_MODELS.items()
+        ],
+        # What the Pi's boot configuration still lacks for the HAT, as the installer last saw it.
+        "boot_missing": st.get("boot_missing"),
         "phase": phase,  # absent | checking | installing | rebooting | needs_reboot | ready | stopped
         "model": model,
         "board": board(model),
-        "hat_product": hat_product(),
+        "hat_product": product,
         "spi_device": spi,
         "service": svc,
         "installed_version": st.get("installed_version"),

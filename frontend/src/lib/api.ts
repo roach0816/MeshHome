@@ -392,6 +392,8 @@ export interface SetupStatus {
 
 export type HatFirmware = "meshcore" | "meshtastic";
 
+export type HatModel = "rak6421" | "hackergadgets-aio";
+
 export interface RadioHatInfo {
   available: boolean;
   unavailable_reason: string | null;
@@ -401,6 +403,14 @@ export interface RadioHatInfo {
   meshtastic_version: string | null;
   meshtastic_module: string | null;
   meshtastic_slot: number | null;
+  /** Which HAT: the one set up, else the one its EEPROM names, else the RAK6421. */
+  hat_model: HatModel;
+  hat_model_name: string;
+  detected_model: HatModel | null;
+  /** Every HAT MeshHome can set up, with what each can run here. */
+  hat_models: { id: HatModel; name: string; available_firmware: Record<HatFirmware, boolean>; unavailable_reasons: Record<HatFirmware, string | null> }[];
+  /** What the Pi's boot configuration still lacks for the HAT, as the installer last saw it. */
+  boot_missing: string | null;
   phase: "absent" | "checking" | "installing" | "rebooting" | "needs_reboot" | "ready" | "stopped";
   model: string | null;
   board: "pi4" | "pi5" | null;
@@ -766,6 +776,8 @@ export interface SensorsState {
     reading: GnssReading | null;
     location_update: { at: number; lat: number; lon: number; moved_m: number | null } | null;
   };
+  /** The battery-backed clock (rtc0), e.g. on a HackerGadgets RPi-AIO HAT. */
+  clock?: { status: "off" | "not_found" | "not_set" | "ok" | "off_time"; name: string | null; offset_s: number | null };
   config: SensorsConfig;
 }
 

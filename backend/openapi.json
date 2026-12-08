@@ -10420,6 +10420,21 @@
             "title": "Module",
             "default": "13300"
           },
+          "hat_model": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "rak6421",
+                  "hackergadgets-aio"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hat Model"
+          },
           "use": {
             "type": "boolean",
             "title": "Use",
@@ -10992,6 +11007,12 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Gnss"
+          },
+          "clock": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Clock",
+            "default": {}
           },
           "config": {
             "$ref": "#/components/schemas/SensorsConfig"

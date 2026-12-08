@@ -496,7 +496,7 @@ function RadioSection() {
                       "hat",
                       "Radio HAT on this Pi",
                       !hatInstalled || hatFw === tech
-                        ? `RAK6421 LoRa HAT, running ${TECH_NAME[tech]}`
+                        ? `${(hatInstalled && hat.data?.hat_model_name) || "RAK6421 or HackerGadgets RPi-AIO LoRa HAT"}, running ${TECH_NAME[tech]}`
                         : `Runs ${TECH_NAME[hatFw]} now: saving switches it to ${TECH_NAME[tech]}`,
                     ],
                   ]

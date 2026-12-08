@@ -1,8 +1,11 @@
-"""Sensors attached to this Pi: an environment sensor (BME680) and a GPS/GNSS receiver.
+"""Sensors attached to this Pi: an environment sensor (BME680), a GPS/GNSS receiver and a
+battery-backed clock.
 
 On a Raspberry Pi with the RAK6421 HAT these are a RAK1906 (BME680 on I2C bus 1, address 0x76 or
 0x77) in a sensor slot and a RAK12501 (Quectel L76K, NMEA at 9600 baud on the Pi's UART,
-/dev/serial0) in slot A. The radio software (ZephCore) doesn't read them on the Pi, so MeshHome
+/dev/serial0) in slot A. The HackerGadgets RPi-AIO HAT has a GPS on the same UART (NMEA at 9600
+baud) and a PCF85063A clock on I2C, which the kernel drives (rtc0): MeshHome only shows whether it
+keeps time. The radio software (ZephCore) doesn't read them on the Pi, so MeshHome
 does: live readings, a reading every few minutes for history, the /env bot command, and,
 optionally, the radio's advertised location from the GPS.
 
@@ -17,6 +20,7 @@ import asyncio
 import contextlib
 import logging
 import math
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -42,6 +46,8 @@ FRESH_SECONDS = 180  # a reading older than this is stale
 GNSS_SILENT_SECONDS = 10  # no data for this long: the receiver isn't talking
 LOCATION_MIN_INTERVAL = 600  # at most one location change on the radio per 10 minutes
 RETRY_SECONDS = 60
+RTC_DIR = "/sys/class/rtc"
+CLOCK_TOLERANCE_SECONDS = 30  # the clock agrees with the system time to within this
 
 
 # ---- NMEA (GPS) ---------------------------------------------------------------------------------
@@ -179,6 +185,29 @@ def open_serial(device: str):
     return serial.Serial(device, GNSS_BAUD, timeout=1)
 
 
+def read_clock(rtc_dir: str = RTC_DIR, now: float | None = None) -> dict[str, Any]:
+    """The Pi's battery-backed clock (rtc0), as the kernel shows it in sysfs (readable by any user).
+    status: not_found | not_set (it holds no valid time: never set, or its battery ran out) | ok
+    (agrees with the system time) | off_time (differs from it by offset_s seconds)."""
+    base = os.path.join(rtc_dir, "rtc0")
+    if not os.path.isdir(base):
+        return {"status": "not_found", "name": None, "offset_s": None}
+    try:
+        with open(os.path.join(base, "name")) as f:
+            name: str | None = f.read().strip() or None
+    except OSError:
+        name = None
+    try:
+        with open(os.path.join(base, "since_epoch")) as f:
+            clock = int(f.read().strip())
+    except (OSError, ValueError):
+        # The driver refuses to read an invalid time (EINVAL).
+        return {"status": "not_set", "name": name, "offset_s": None}
+    offset = clock - (time.time() if now is None else now)
+    status = "ok" if abs(offset) <= CLOCK_TOLERANCE_SECONDS else "off_time"
+    return {"status": status, "name": name, "offset_s": round(offset)}
+
+
 def available() -> bool:
     """Sensors are read only on a native install, which gives the app the Pi's I2C and serial ports."""
     s = get_settings()
@@ -246,6 +275,7 @@ class Sensors:
                 "reading": g or None,
                 "location_update": self.location_update,
             },
+            "clock": read_clock() if available() else {"status": "off", "name": None, "offset_s": None},
         }
 
     def env_reply(self, units: str = "metric") -> str:

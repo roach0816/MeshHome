@@ -95,7 +95,7 @@ the mesh, with no internet or mobile signal. The bot answers commands such as `/
 
 - **A MeshCore companion radio reachable over TCP**, such as an Elecrow ThinkNode M7 or a RAK4631 with
   an Ethernet module, running MeshCore companion firmware with Ethernet (or Wi-Fi) support. On a
-  Raspberry Pi, a RAK6421 radio HAT can be used instead. See [Radios](docs/radios.md).
+  Raspberry Pi, a RAK6421 or HackerGadgets RPi-AIO radio HAT can be used instead. See [Radios](docs/radios.md).
 - **Somewhere to run it:** a Raspberry Pi 4/5 or any 64-bit Debian machine (Option 1), or Docker or
   Kubernetes (Option 2).
 

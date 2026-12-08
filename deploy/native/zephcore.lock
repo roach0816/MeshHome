@@ -21,6 +21,6 @@ ZEPHCORE_PI5_SHA256=06a1f3a8606e213c190e482593b5e63af4c6d80f834f40fca4f29785089b
 # radio-hat-run gives it the Pi's GPIO chip and SPI device. An empty SHA-256: not published yet.
 ZEPHCORE_HGAIO_BASE_URL=https://github.com/roach0816/MeshHome/releases/download/zephcore-1.17.6-zephcore
 ZEPHCORE_HGAIO_ASSET=zephcore_linux_hackergadgets_aio-companion-3c7a7c8
-ZEPHCORE_HGAIO_SHA256=
+ZEPHCORE_HGAIO_SHA256=a962e1dbef6410758143ce221a2dfca08749dafa79ef5266cfbb6454142bf5a6
 ZEPHCORE_MIN_GLIBC=2.38
 ZEPHCORE_PORT=5000

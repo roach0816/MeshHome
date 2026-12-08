@@ -24,10 +24,11 @@ Usage: $ME <command>
   backup         Back up the database now
   https          Set up HTTPS (nginx + Let's Encrypt via Cloudflare DNS); --disable to remove
   security-updates   Turn on Debian's automatic OS security updates
-  radio-hat [setup [--firmware meshcore|meshtastic] [--slot 1|2] [--module 13300|13302]
+  radio-hat [setup [--hat rak6421|hackergadgets-aio] [--firmware meshcore|meshtastic]
+                   [--slot 1|2] [--module 13300|13302]
              | remove [--purge] | restart | logs [-f]]
-                 Set up (or remove) the RAK6421 radio HAT on a Raspberry Pi 4/5, or switch it
-                 between MeshCore (ZephCore) and Meshtastic (meshtasticd)
+                 Set up (or remove) the radio HAT (RAK6421 or HackerGadgets RPi-AIO) on a
+                 Raspberry Pi 4/5, or switch it between MeshCore (ZephCore) and Meshtastic
   uninstall      Remove the application (add --purge to delete all data)
   migrate        Move an install from before the rename to the MeshHome names (meshhome, /opt/meshhome, …)
   version        Print the installed version

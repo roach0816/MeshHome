@@ -18,7 +18,7 @@ const STEPS = [
 const HAT_MODE = {
   mode: "hat" as RadioMode,
   title: "Radio HAT on this Pi",
-  body: "The RAK6421 LoRa HAT that the installer set up on this Raspberry Pi.",
+  body: "The LoRa HAT (RAK6421 or HackerGadgets RPi-AIO) that the installer set up on this Raspberry Pi.",
   icon: Cpu,
 };
 

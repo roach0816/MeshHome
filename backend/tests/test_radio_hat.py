@@ -138,8 +138,8 @@ async def test_api_keys_cannot_manage_the_radio_hat(client, native, pi5):
 async def test_running_radio_is_ready_inside_the_app_sandbox(client, native, pi5, monkeypatch):
     # The app has a private /dev (PrivateDevices=true): the SPI device only shows in sysfs.
     sysfs = native / "spidev0.0"
-    monkeypatch.setattr(radio_hat, "SPIDEV", str(native / "no-such-device"))
-    monkeypatch.setattr(radio_hat, "SPIDEV_SYSFS", str(sysfs))
+    monkeypatch.setattr(radio_hat, "DEV_DIR", str(native / "no-such-dir"))
+    monkeypatch.setattr(radio_hat, "SPIDEV_SYSFS_DIR", str(native))
     svc = {"installed": True, "active": False, "state": "inactive (dead)", "condition_met": True}
 
     async def service(*_):
@@ -260,3 +260,80 @@ async def test_switching_the_hat_to_meshtastic_and_back(client, native, pi5):
         "/api/system/radio-hat", headers=csrf(client), json={"action": "install", "firmware": "other"}
     )
     assert r.status_code == 422
+
+
+def test_hat_model_detection():
+    assert radio_hat.detected_model("WisMesh Pi HAT (RAKwireless)") == "rak6421"
+    assert radio_hat.detected_model("RPi-AIO (HackerGadgets)") == "hackergadgets-aio"
+    assert radio_hat.detected_model(None) is None
+    # The HAT set up wins over the EEPROM; without either, the RAK6421 (as before there were two).
+    assert radio_hat.hat_model({"hat_model": "hackergadgets-aio"}, "WisMesh Pi HAT") == "hackergadgets-aio"
+    assert radio_hat.hat_model({}, None) == "rak6421"
+    assert radio_hat.hat_model({"hat_model": "other"}, None) == "rak6421"
+
+
+async def test_hackergadgets_hat(client, native, pi5, monkeypatch):
+    lock = dict(radio_hat.pinned(), ZEPHCORE_HGAIO_SHA256="")
+    monkeypatch.setattr(radio_hat, "pinned", lambda: lock)
+    monkeypatch.setattr(radio_hat, "hat_product", lambda: None)  # the RPi-AIO may not identify itself
+    await do_setup(client)
+    info = (await client.get("/api/system/radio-hat")).json()
+    assert info["hat_model"] == "rak6421" and info["detected_model"] is None
+    models = {m["id"]: m for m in info["hat_models"]}
+    assert set(models) == {"rak6421", "hackergadgets-aio"}
+    # Until MeshHome's ZephCore build for it is published, only Meshtastic can run on it.
+    aio = models["hackergadgets-aio"]
+    assert aio["available_firmware"] == {"meshcore": False, "meshtastic": True}
+    assert "not published" in aio["unavailable_reasons"]["meshcore"]
+    r = await client.post(
+        "/api/system/radio-hat",
+        headers=csrf(client),
+        json={"action": "install", "firmware": "meshcore", "hat_model": "hackergadgets-aio"},
+    )
+    assert r.status_code == 409 and "not published" in r.json()["detail"]
+
+    r = await client.post(
+        "/api/system/radio-hat",
+        headers=csrf(client),
+        json={"action": "install", "firmware": "meshtastic", "hat_model": "hackergadgets-aio"},
+    )
+    assert r.status_code == 202, r.text
+    req = json.loads((native / "config-request.json").read_text())
+    assert req["hat_model"] == "hackergadgets-aio" and req["firmware"] == "meshtastic"
+    (native / "config-request.json").unlink()
+
+    # Once published, MeshCore can run on it too; omitted, hat_model is the HAT set up.
+    lock["ZEPHCORE_HGAIO_SHA256"] = "a" * 64
+    (native / "radio-hat.json").write_text(
+        json.dumps(
+            {
+                "state": "needs_reboot",
+                "firmware": "meshtastic",
+                "hat_model": "hackergadgets-aio",
+                "updated_at": time.time(),
+            }
+        )
+    )
+    info = (await client.get("/api/system/radio-hat")).json()
+    assert info["hat_model"] == "hackergadgets-aio" and info["hat_model_name"] == "HackerGadgets RPi-AIO HAT"
+    assert info["available_firmware"]["meshcore"] is True
+    r = await client.post(
+        "/api/system/radio-hat", headers=csrf(client), json={"action": "install", "firmware": "meshcore"}
+    )
+    assert r.status_code == 202
+    assert json.loads((native / "config-request.json").read_text())["hat_model"] == "hackergadgets-aio"
+    (native / "config-request.json").unlink()
+
+    r = await client.post(
+        "/api/system/radio-hat", headers=csrf(client), json={"action": "install", "hat_model": "other"}
+    )
+    assert r.status_code == 422
+
+
+def test_spi_device_follows_the_hat(native, monkeypatch):
+    monkeypatch.setattr(radio_hat, "DEV_DIR", str(native / "no-such-dir"))
+    monkeypatch.setattr(radio_hat, "SPIDEV_SYSFS_DIR", str(native))
+    (native / "spidev0.0").mkdir()
+    assert radio_hat.spi_present("rak6421") and not radio_hat.spi_present("hackergadgets-aio")
+    (native / "spidev1.0").mkdir()
+    assert radio_hat.spi_present("hackergadgets-aio")

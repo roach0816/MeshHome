@@ -15,7 +15,7 @@ and desktop apps use, over the companion protocol carried on a TCP socket (port 
 | --- | --- |
 | MeshCore **companion** firmware with a TCP/Ethernet build, e.g. an Elecrow ThinkNode M7 over Ethernet, or a RAK4631 + RAK13800 Ethernet (+ RAK19018 PoE) with the `RAK_4631_companion_radio_ethernet` target (MeshCore v1.17.0 or later) | MeshCore **repeater** or **room server** firmware (manage those *through* your radio with Remote manage instead) |
 | Any other board whose MeshCore companion build exposes the companion protocol over TCP | Meshtastic firmware, or MQTT-only gateways |
-| A RAK6421 radio HAT on a Raspberry Pi 4/5, driven by ZephCore (native installs) | Companion radios reachable only by Bluetooth or USB serial (not supported yet) |
+| A RAK6421 or HackerGadgets RPi-AIO radio HAT on a Raspberry Pi 4/5, driven by ZephCore (native installs) | Companion radios reachable only by Bluetooth or USB serial (not supported yet) |
 
 **The gateway has its own identity.** It has its own MeshCore keys, contacts, and channels. Direct
 messages reach this inbox only if they are addressed to the gateway's identity. Channel messages
@@ -56,11 +56,11 @@ sample conversations. This option is available once the mode is no longer *Simul
 
 ## Radio HAT on a Raspberry Pi
 
-On a native install, a Raspberry Pi 4 or 5 can carry the radio itself (RAK6421 HAT with a RAK13300
-module), and MeshHome installs and runs the radio software for you. See
-[Radio HAT on the Pi](install-native.md#radio-hat-on-the-pi-rak6421).
+On a native install, a Raspberry Pi 4 or 5 can carry the radio itself (a RAK6421 HAT with a RAK13300
+module, or a HackerGadgets RPi-AIO), and MeshHome installs and runs the radio software for you. See
+[Radio HAT on the Pi](install-native.md#radio-hat-on-the-pi).
 
-Sensors fitted to the HAT's sensor slots (a BME680 environment sensor, a GPS) are read by MeshHome:
+Sensors on the HAT (a BME680 environment sensor, a GPS, the RPi-AIO's clock) are read by MeshHome:
 see [Sensors on the Pi](features.md#sensors-on-the-pi).
 
 ## Troubleshooting

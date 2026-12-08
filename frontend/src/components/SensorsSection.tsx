@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Satellite, Thermometer } from "lucide-react";
+import { Clock, Satellite, Thermometer } from "lucide-react";
 import { api, type SensorHistory, type SensorsConfig, type SensorsState, type Units } from "../lib/api";
 import { unitsFor } from "../lib/units";
 import { cx, relativeSeconds } from "../lib/util";
@@ -8,7 +8,8 @@ import { Section, Select } from "./SettingsKit";
 import { Badge, Button, ErrorText, Field, Input } from "./ui";
 
 // Sensors attached to the Pi MeshHome runs on (backend: services/sensors.py): an environment sensor
-// (BME680) on I2C and a GPS on a serial port, as on the RAK6421 HAT.
+// (BME680) on I2C and a GPS on a serial port, as on the RAK6421 HAT, and a battery-backed clock, as
+// on the HackerGadgets RPi-AIO HAT.
 
 const RANGES = [
   { hours: 24, label: "24 hours" },
@@ -261,12 +262,45 @@ const ENV_HINT: Record<string, ReactNode> = {
   error: "The sensor stopped answering. MeshHome looks for it again every minute; check it's pressed fully into its slot.",
 };
 
+const CLOCK_HINT: Record<string, ReactNode> = {
+  not_set: "The clock holds no valid time yet (new, or its battery ran out). The Pi sets it once its time is synchronised over the network, within about 11 minutes.",
+  off_time: "The clock and the Pi's time disagree. If the Pi's time is right (synchronised over the network), the Pi corrects the clock within about 11 minutes.",
+};
+
+/** The battery-backed clock (rtc0): only shown when the Pi has one. */
+function ClockSection({ clock }: { clock: NonNullable<SensorsState["clock"]> }) {
+  if (clock.status === "off" || clock.status === "not_found") return null;
+  const tone = clock.status === "ok" ? "ok" : "warn";
+  const text = { ok: "Keeping time", not_set: "Not set", off_time: "Differs" }[clock.status];
+  return (
+    <Section
+      title="Clock"
+      description="The battery-backed clock that keeps this Pi's time when it has no power or network."
+      info={
+        <p>
+          On a HackerGadgets RPi-AIO HAT this is its PCF85063A. MeshHome's installer sets the Pi's time from it at every startup, and the Pi keeps it
+          right while its time is synchronised over the network.
+        </p>
+      }
+      actions={<Status tone={tone}>{text}</Status>}
+    >
+      {CLOCK_HINT[clock.status] && <p className="text-sm text-muted">{CLOCK_HINT[clock.status]}</p>}
+      <p className="flex items-center gap-2 text-xs text-muted">
+        <Clock className="size-3.5" aria-hidden />
+        {clock.name ?? "rtc0"}
+        {clock.offset_s != null && ` · ${clock.offset_s === 0 ? "matches the system time" : `${clock.offset_s > 0 ? "+" : ""}${clock.offset_s} s from the system time`}`}
+      </p>
+    </Section>
+  );
+}
+
 const GNSS_HINT = (device: string): Record<string, ReactNode> => ({
   not_found: <>There's no serial port at {device}. On a Raspberry Pi, turn the serial port on: <code>sudo raspi-config</code> → Interface Options → Serial Port (login shell: No, hardware: Yes).</>,
   silent: (
     <>
       The GPS isn't sending anything on {device}. Turn off the serial login console (<code>sudo raspi-config</code> → Interface Options →
-      Serial Port: login shell No, hardware Yes) and check the module is snapped fully into slot A.
+      Serial Port: login shell No, hardware Yes). On a RAK6421, check the module is snapped fully into slot A; on a HackerGadgets RPi-AIO, check
+      its GPS antenna is attached.
     </>
   ),
   no_fix: "The GPS is working but hasn't found its position yet. Give the antenna a view of the sky; the first fix can take a few minutes.",
@@ -361,7 +395,8 @@ export function SensorsSection() {
         info={
           <>
             <p>
-              MeshHome reads a GPS that sends standard NMEA (such as a RAK12501 in a RAK6421's slot A, on <code>/dev/serial0</code>). It can keep your
+              MeshHome reads a GPS that sends standard NMEA (such as a RAK12501 in a RAK6421's slot A, or a HackerGadgets RPi-AIO's GPS, on{" "}
+              <code>/dev/serial0</code>). It can keep your
               node's advertised location up to date, only when you've moved further than the distance you choose, and at most every 10 minutes.
             </p>
           </>
@@ -390,6 +425,8 @@ export function SensorsSection() {
           </p>
         )}
       </Section>
+
+      {st.data?.clock && <ClockSection clock={st.data.clock} />}
 
       {form && (
         <Section title="Sensor settings" description="Which sensors MeshHome reads, and what it does with the GPS.">

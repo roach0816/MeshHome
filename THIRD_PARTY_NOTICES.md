@@ -36,7 +36,10 @@ When you set up the **radio HAT**, the installer downloads a prebuilt
 [ZephCore](https://github.com/liquidraver/ZephCore) binary (MIT licence; it includes Monocypher,
 BSD-2-Clause OR CC0-1.0, and is built on Zephyr RTOS, Apache-2.0) from its GitHub releases. It is
 not distributed with MeshHome; the exact version and SHA-256 checksums are pinned in
-`deploy/native/zephcore.lock`.
+`deploy/native/zephcore.lock`. For the HackerGadgets RPi-AIO HAT, which ZephCore's releases don't
+cover, the binary is built from the same ZephCore release with MeshHome's board files
+(`deploy/zephcore`, MIT licence like ZephCore) and published on MeshHome's `zephcore-<version>`
+pre-release, under the same licences.
 
 When you switch the **radio HAT to Meshtastic**, the installer installs
 [meshtasticd](https://github.com/meshtastic/firmware) (Meshtastic for Linux, GPL-3.0) with apt from

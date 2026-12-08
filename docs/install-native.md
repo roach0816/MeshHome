@@ -9,7 +9,7 @@ has the short version.
 - [Where things live](#where-things-live)
 - [The `meshhome` command](#the-meshhome-command)
 - [Diagnostics: `meshhome status`](#diagnostics-meshhome-status)
-- [Radio HAT on the Pi (RAK6421)](#radio-hat-on-the-pi-rak6421)
+- [Radio HAT on the Pi](#radio-hat-on-the-pi)
 - [HTTPS](#https)
 - [Updates](#updates)
 - [Installs from before the rename (MeshCore Home 0.9 and earlier)](#installs-from-before-the-rename-meshcore-home-09-and-earlier)
@@ -19,7 +19,7 @@ has the short version.
 - A **Raspberry Pi 4 or 5** with **Raspberry Pi OS (64-bit)**, or any 64-bit **Debian 12 (bookworm)**
   or **Debian 13 (trixie)** system. 32-bit Raspberry Pi OS is not supported.
 - Internet access during installation (packages and the release download).
-- For the radio HAT: Raspberry Pi OS 13 "Trixie" or Debian 13 (see [Radio HAT](#radio-hat-on-the-pi-rak6421)).
+- For the radio HAT: Raspberry Pi OS 13 "Trixie" or Debian 13 (see [Radio HAT](#radio-hat-on-the-pi)).
 
 ## What the installer does
 
@@ -46,7 +46,7 @@ pipes, and `--plain` get plain line-by-line output instead.
 7. **Set up the database:** a local PostgreSQL database, reached as the app's OS user, so there's no
    password.
 8. **Start the service** and show the address to open and the **first-run setup token**.
-9. **Radio HAT (optional, Raspberry Pi 4/5):** see [Radio HAT](#radio-hat-on-the-pi-rak6421).
+9. **Radio HAT (optional, Raspberry Pi 4/5):** see [Radio HAT](#radio-hat-on-the-pi).
 10. **HTTPS (optional):** see [HTTPS](#https).
 11. **Automatic security updates (optional, recommended):** turns on Debian's `unattended-upgrades` so
     OS security fixes install daily. It never upgrades MeshHome itself.
@@ -77,7 +77,7 @@ root-owned helper units (`meshhome-update`, `meshhome-config`), which re-check e
 sudo meshhome status    diagnostic report (start here when something is wrong)
 sudo meshhome https     set up HTTPS (or `https --disable` to go back to plain HTTP)
 sudo meshhome security-updates   turn on automatic OS security updates
-sudo meshhome radio-hat set up the RAK6421 radio HAT, or switch it between MeshCore and Meshtastic
+sudo meshhome radio-hat set up the radio HAT (RAK6421 or HackerGadgets RPi-AIO), or switch it between MeshCore and Meshtastic
                         (setup --firmware meshcore|meshtastic; also: remove | restart | logs)
 meshhome logs [-f]      application log
 sudo meshhome update    upgrade to the latest release (same wizard, with a database dump)
@@ -116,20 +116,27 @@ In the web interface, **Settings → Health & logs** shows MeshHome's own checks
 days, and **Copy report** ([features](features.md#health-and-logs)). `sudo meshhome logs` shows the app's
 log in a terminal, and `sudo meshhome radio-hat logs` the radio HAT software's.
 
-## Radio HAT on the Pi (RAK6421)
+## Radio HAT on the Pi
 
-Instead of a separate radio on your network, a Raspberry Pi 4 or 5 can carry the radio itself: a
-**RAKwireless WisMesh Pi HAT (RAK6421)** with a **RAK13300** (or RAK13302) LoRa module in **IO slot 1**
-and an antenna for your region. Nothing needs flashing: the radio module has no firmware of its own.
+Instead of a separate radio on your network, a Raspberry Pi 4 or 5 can carry the radio itself, with
+an antenna for your region. Nothing needs flashing: the radio module has no firmware of its own.
+MeshHome sets up either of two HATs (you choose which when you set it up; the RPi-AIO may not
+identify itself to the Pi):
+
+- the **RAKwireless WisMesh Pi HAT (RAK6421)** with a **RAK13300** (or RAK13302) LoRa module in
+  **IO slot 1**;
+- the **HackerGadgets RPi-AIO** (RTL-SDR, LoRa, GPS and clock): see
+  [HackerGadgets RPi-AIO](#hackergadgets-rpi-aio) for what's different.
 
 MeshHome installs and manages the radio software for you. It uses
 [ZephCore](https://github.com/liquidraver/ZephCore) (MIT licence), the MeshCore firmware ported to
 Linux, which drives the radio over SPI and serves the standard MeshCore companion protocol.
 
 - **Set it up** in **Settings → Radio connection → Radio HAT on this Pi**, or with
-  `sudo meshhome radio-hat`. The installer also offers it when it runs on a Pi 4 or 5.
+  `sudo meshhome radio-hat [setup --hat rak6421|hackergadgets-aio]`. The installer also offers it
+  when it runs on a Pi 4 or 5.
 - **What setup does:**
-  - Downloads the ZephCore build for your Pi model, pinned by the release
+  - Downloads the ZephCore build for your HAT and Pi model, pinned by the release
     (`deploy/native/zephcore.lock`) and checked against its SHA-256.
   - Turns on SPI. The Pi needs **one restart**, which you can start from the web interface.
   - Runs ZephCore as its own service (`meshhome-radio`) under an unprivileged user that may only
@@ -152,7 +159,8 @@ Linux, which drives the radio over SPI and serves the standard MeshCore companio
 The HAT can run Meshtastic instead of ZephCore, and MeshHome then runs Meshtastic
 ([features](features.md#meshcore-or-meshtastic)): in **Settings → Radio connection**, choose Mesh
 **Meshtastic** with mode **Radio HAT on this Pi** and select **Switch the HAT to Meshtastic…**, or run
-`sudo meshhome radio-hat setup --firmware meshtastic [--slot 1|2] [--module 13300|13302]`.
+`sudo meshhome radio-hat setup --firmware meshtastic [--slot 1|2] [--module 13300|13302]` (slot and
+module: RAK6421 only).
 
 - **What it does:**
   - Adds Meshtastic's apt repository (`download.opensuse.org`, its `beta` channel) after checking its
@@ -160,7 +168,8 @@ The HAT can run Meshtastic instead of ZephCore, and MeshHome then runs Meshtasti
     repository only. Then installs `meshtasticd` with apt, which keeps it up to date.
   - Stops ZephCore (its identity, contacts and channels are kept). The radio connection stays on the
     HAT, and MeshHome switches to Meshtastic with it.
-  - Copies meshtasticd's own settings for the RAK6421 with your module and slot, names the network
+  - Copies meshtasticd's own settings for the RAK6421 with your module and slot (for the RPi-AIO,
+    writes HackerGadgets' settings: see below), names the network
     interface its node number comes from (Ethernet, else Wi-Fi), and adds a systemd drop-in so only
     this Pi can reach its API (port 4403, no password) and it waits for the SPI bus.
 - **Switching back** (Mesh **MeshCore**, then *Switch the HAT to MeshCore…*) stops and masks meshtasticd and starts ZephCore again,
@@ -177,9 +186,44 @@ The radio HAT has been tested end to end in Debian 13 containers against the rea
 but not yet on real RAK6421 hardware. Treat the radio side as unverified until it has run on a real
 HAT.
 
-### Sensors on the HAT
+### HackerGadgets RPi-AIO
 
-The HAT's sensor slots can carry WisBlock sensors that MeshHome reads
+The [HackerGadgets RPi-AIO](https://hackergadgets.com/pages/rpi-aio-instruction) combines an SX1262
+LoRa radio (860–960 MHz, up to 22 dBm) on **SPI1**, a GPS on the Pi's serial port, a PCF85063A
+battery-backed clock on I²C, and an RTL-SDR on USB. Choose it under **Which HAT** when you set up
+the radio HAT (or `--hat hackergadgets-aio`). Setup also prepares its GPS and clock, so they work
+without `raspi-config`:
+
+- **Boot configuration** (`config.txt`, backed up first): `dtparam=spi=on`, `dtoverlay=spi1-1cs`
+  (the radio is `/dev/spidev1.0`, chip select GPIO 18), `dtparam=i2c_arm=on`,
+  `dtoverlay=i2c-rtc,pcf85063a`, `enable_uart=1`, and on a Pi 5 `dtparam=uart0=on` and
+  `dtparam=rtc=off` (the HAT's clock, which has a battery, keeps the time instead of the Pi 5's own).
+  Lines already there aren't added again. The Pi needs **one restart**.
+- **Serial console:** removes `console=serial0,115200` (or `ttyS0` / `ttyAMA0`) from `cmdline.txt`
+  (backed up first), so the GPS has the serial port to itself.
+- **Clock:** a udev rule sets the Pi's time from the HAT's clock at every startup (Raspberry Pi OS
+  doesn't by itself), installing `hwclock` (`util-linux-extra`) if needed. Once the time is
+  synchronised over the network, the kernel keeps the clock right. **Settings → Sensors → Clock**
+  shows whether it keeps time. The rule stays when the radio software is removed, and goes with
+  `--purge` or an uninstall.
+- **GPS:** MeshHome reads it on `/dev/serial0` (`/dev/ttyAMA0` on a Pi 5) at 9600 baud: see
+  [Sensors on the Pi](features.md#sensors-on-the-pi). It works with the DIP switch SW1-4 and SW1-5
+  off (no software reset or enable); SW1-1 on keeps its almanac while the Pi is off.
+- **MeshCore:** ZephCore's own releases don't include this HAT, so MeshHome builds ZephCore for it
+  from the same pinned release (`deploy/zephcore`; the *ZephCore for more radio HATs* workflow
+  publishes it on the `zephcore-<version>` pre-release). One build serves the Pi 4 and Pi 5.
+- **Meshtastic:** meshtasticd has no settings file for it, so MeshHome writes HackerGadgets' own
+  (`Module: sx1262`, `DIO2_AS_RF_SWITCH`, `DIO3_TCXO_VOLTAGE`, IRQ 26, Busy 24, Reset 25,
+  `spidev1.0`) without a GPS section: MeshHome reads the GPS, and two programs can't share the port.
+  Don't run `gpsd` on the port either.
+- **RTL-SDR:** MeshHome doesn't use it; it's free for other software on the Pi.
+
+The RPi-AIO's setup has been tested in Debian 13 containers, and the ZephCore build starts and opens
+`/dev/spidev1.0`, but nothing has run on a real RPi-AIO yet. Treat it as unverified until it has.
+
+### Sensors on the RAK6421
+
+(The RPi-AIO's GPS and clock are set up with it: [above](#hackergadgets-rpi-aio).) The RAK6421's sensor slots can carry WisBlock sensors that MeshHome reads
 ([Sensors on the Pi](features.md#sensors-on-the-pi)): a BME680 environment sensor (RAK1906) in slot
 B, C or D, and a GPS (RAK12501) in slot A, the long slot. Power the Pi off before fitting a module,
 and press long modules in at both ends until they snap in.

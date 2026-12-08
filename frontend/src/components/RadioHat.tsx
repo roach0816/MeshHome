@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, Cpu, Loader2, Power, RotateCw, Trash2 } from "lucide-react";
-import { api, type Device, type HatFirmware, type RadioHatInfo } from "../lib/api";
+import { api, type Device, type HatFirmware, type HatModel, type RadioHatInfo } from "../lib/api";
 import { Dialog } from "./Dialog";
 import { Select } from "./SettingsKit";
 import { Button, ErrorText, Field } from "./ui";
@@ -23,9 +23,51 @@ function boardName(b: RadioHatInfo["board"]) {
   return b === "pi5" ? "Raspberry Pi 5" : b === "pi4" ? "Raspberry Pi 4" : "this computer";
 }
 
-type InstallBody = { action: "install"; firmware: HatFirmware; slot?: 1 | 2; module?: "13300" | "13302"; use?: boolean };
+type InstallBody = { action: "install"; firmware: HatFirmware; hat_model: HatModel; slot?: 1 | 2; module?: "13300" | "13302"; use?: boolean };
 
 const FIRMWARE_NAME: Record<HatFirmware, string> = { meshcore: "MeshCore (ZephCore)", meshtastic: "Meshtastic (meshtasticd)" };
+
+/** What a HAT can run here: the installer's last findings for the HAT set up, else the HAT's own. */
+function modelAvailability(h: RadioHatInfo, model: HatModel) {
+  const m = h.hat_models?.find((x) => x.id === model);
+  if (model === h.hat_model || !m) return { available: h.available_firmware, reasons: h.unavailable_reasons };
+  return { available: m.available_firmware, reasons: m.unavailable_reasons };
+}
+
+/** Which HAT is on the Pi (the RPi-AIO may not identify itself, so it's chosen here). */
+function HatModelField({ h, value, onChange }: { h: RadioHatInfo; value: HatModel; onChange: (v: HatModel) => void }) {
+  const models = h.hat_models ?? [{ id: "rak6421" as const, name: "RAK6421 WisMesh Pi HAT" }];
+  return (
+    <Field
+      label="Which HAT"
+      htmlFor="hat-model"
+      hint={h.detected_model ? `The Pi reports a ${models.find((m) => m.id === h.detected_model)?.name ?? "HAT"}.` : undefined}
+    >
+      <Select
+        id="hat-model"
+        value={value}
+        options={models.map((m) => ({
+          value: m.id,
+          label: m.id === "hackergadgets-aio" ? `${m.name} (RTL-SDR, LoRa, GPS, clock)` : `${m.name} (RAK13300 / RAK13302)`,
+        }))}
+        onChange={onChange}
+      />
+    </Field>
+  );
+}
+
+/** What setting up the HackerGadgets RPi-AIO changes on the Pi besides the radio software. */
+function AioChanges() {
+  return (
+    <>
+      <li>
+        Turns on SPI1 for its LoRa radio, I²C for its battery-backed clock and the serial port for its GPS, and turns off the serial login console:
+        the Pi then needs one restart
+      </li>
+      <li>Sets the time from the HAT's clock at every startup (on a Pi 5 it replaces the Pi's own clock). Its GPS shows in Settings → Sensors</li>
+    </>
+  );
+}
 
 /** Which RAK module, in which IO slot: meshtasticd needs to be told (ZephCore uses slot 1). */
 function SlotFields({
@@ -69,7 +111,8 @@ function SlotFields({
 
 /**
  * Settings → Radio connection → "Radio HAT on this Pi": set up, follow, restart, switch or remove
- * the radio software that drives a RAK6421 HAT: ZephCore (MeshCore) or meshtasticd (Meshtastic).
+ * the radio software that drives the HAT (a RAK6421 or a HackerGadgets RPi-AIO): ZephCore (MeshCore)
+ * or meshtasticd (Meshtastic).
  * While the HAT is MeshHome's radio, MeshHome runs what it runs. System changes are made by the installer's
  * root helper; this panel only sends requests and shows its progress.
  */
@@ -93,6 +136,7 @@ export function RadioHatPanel({
   const choice = tech;
   const [slot, setSlot] = useState<1 | 2>(1);
   const [module, setModule] = useState<"13300" | "13302">("13300");
+  const [hatModel, setHatModel] = useState<HatModel | null>(null);
   const act = useMutation({
     mutationFn: async (action: "remove" | "restart" | "reboot" | InstallBody) => {
       if (action === "reboot") await beforeReboot?.();
@@ -104,13 +148,21 @@ export function RadioHatPanel({
       qc.invalidateQueries();
     },
   });
+  const h = hat.data;
+  // The HAT to set up: as chosen here, else the one set up (or detected).
+  const model: HatModel = hatModel ?? h?.hat_model ?? "rak6421";
   const install = (firmware: HatFirmware) =>
     // use: the HAT becomes MeshHome's radio, running that mesh.
-    act.mutate(firmware === "meshtastic" ? { action: "install", firmware, slot, module, use: true } : { action: "install", firmware, use: true });
+    act.mutate(
+      firmware === "meshtastic" && model === "rak6421"
+        ? { action: "install", firmware, hat_model: model, slot, module, use: true }
+        : { action: "install", firmware, hat_model: model, use: true },
+    );
 
-  const h = hat.data;
   if (hat.isPending) return <p className="text-sm text-muted">Checking for a radio HAT…</p>;
   if (!h) return <ErrorText error={hat.error} />;
+  const avail = modelAvailability(h, model);
+  const modelName = h.hat_models?.find((m) => m.id === model)?.name ?? h.hat_model_name ?? "radio HAT";
 
   const pending = h.request_pending || act.isPending;
   const failed = h.last_state === "failed" && !BUSY.has(h.phase);
@@ -137,47 +189,49 @@ export function RadioHatPanel({
 
       {h.phase === "absent" && (
         <div className="space-y-3 text-sm">
-          {!h.available_firmware?.[choice] ? (
+          {h.board && <HatModelField h={h} value={model} onChange={setHatModel} />}
+          {!avail.available?.[choice] ? (
             <p className="flex items-start gap-2 rounded-md bg-warn/10 px-3 py-2 text-ink">
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
-              {h.unavailable_reasons?.[choice] ?? h.unavailable_reason}
+              {avail.reasons?.[choice] ?? h.unavailable_reason}
             </p>
           ) : choice === "meshcore" ? (
             <>
               <p>
-                MeshHome installs <strong>ZephCore</strong>, the MeshCore firmware ported to Linux, to drive the RAK6421 HAT as
+                MeshHome installs <strong>ZephCore</strong>, the MeshCore firmware ported to Linux, to drive the {modelName} as
                 MeshHome's radio. Nothing else to install by hand:
               </p>
               <ul className="list-disc space-y-1 pl-5 text-muted">
                 <li>
-                  Downloads ZephCore {h.pinned_version ?? ""} for the {boardName(h.board)} from GitHub (about 5 MB, checksum
-                  verified)
+                  Downloads ZephCore {h.pinned_version ?? ""} for the {model === "rak6421" ? boardName(h.board) : modelName} from GitHub
+                  (about 5 MB, checksum verified)
                 </li>
-                <li>Turns on SPI if needed: the Pi then needs one restart</li>
+                {model === "rak6421" ? <li>Turns on SPI if needed: the Pi then needs one restart</li> : <AioChanges />}
                 <li>Runs it as its own service that only this Pi can connect to (port 5000)</li>
               </ul>
             </>
           ) : (
             <>
               <p>
-                MeshHome installs <strong>meshtasticd</strong>, Meshtastic for Linux, to drive the HAT. MeshHome then runs
+                MeshHome installs <strong>meshtasticd</strong>, Meshtastic for Linux, to drive the {modelName}. MeshHome then runs
                 Meshtastic: its contacts, channels, messages and trackers are the Meshtastic mesh's.
               </p>
               <ul className="list-disc space-y-1 pl-5 text-muted">
                 <li>Adds Meshtastic's package repository (its signing key is checked) and installs meshtasticd with apt, which keeps it up to date</li>
-                <li>Turns on SPI if needed: the Pi then needs one restart</li>
+                {model === "rak6421" ? <li>Turns on SPI if needed: the Pi then needs one restart</li> : <AioChanges />}
                 <li>Runs it as its own service that only this Pi can connect to (port 4403)</li>
               </ul>
-              <SlotFields slot={slot} module={module} onSlot={setSlot} onModule={setModule} />
+              {model === "rak6421" && <SlotFields slot={slot} module={module} onSlot={setSlot} onModule={setModule} />}
             </>
           )}
           {!h.hat_product && (
             <p className="text-xs text-warn">
-              The Pi did not report a HAT. Check that the RAK6421 is seated, with the radio module in its IO slot and the
-              antenna attached, before you continue.
+              {model === "rak6421"
+                ? "The Pi did not report a HAT. Check that the RAK6421 is seated, with the radio module in its IO slot and the antenna attached, before you continue."
+                : "The Pi did not report a HAT (the RPi-AIO may not identify itself). Check that it is seated, with the LoRa antenna attached, before you continue."}
             </p>
           )}
-          <Button variant="primary" onClick={() => install(choice)} disabled={pending || !h.available_firmware?.[choice]}>
+          <Button variant="primary" onClick={() => install(choice)} disabled={pending || !avail.available?.[choice]}>
             <Cpu className="size-4" aria-hidden /> Set up the radio HAT
           </Button>
         </div>
@@ -194,7 +248,7 @@ export function RadioHatPanel({
         <div className="space-y-2 text-sm">
           <p className="flex items-start gap-2">
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
-            Restart the Pi to finish: SPI was just turned on. The radio starts by itself afterwards.
+            Restart the Pi to finish: its boot configuration was just changed. The radio starts by itself afterwards.
           </p>
           <Button onClick={() => setConfirm("reboot")} disabled={pending}>
             <Power className="size-4" aria-hidden /> Restart the Pi
@@ -212,8 +266,11 @@ export function RadioHatPanel({
             )}
             <span>
               {h.phase === "ready" ? "Radio software running" : `Radio software stopped (${h.service.state ?? "?"})`} ·{" "}
-              {fw === "meshtastic" ? "Meshtastic (meshtasticd)" : "ZephCore"} {version ?? "?"}
-              {fw === "meshtastic" && h.meshtastic_module ? ` · RAK${h.meshtastic_module} in slot ${h.meshtastic_slot ?? 1}` : ""} ·{" "}
+              {fw === "meshtastic" ? "Meshtastic (meshtasticd)" : "ZephCore"} {version ?? "?"} on the {h.hat_model_name ?? "radio HAT"}
+              {fw === "meshtastic" && h.hat_model !== "hackergadgets-aio" && h.meshtastic_module
+                ? ` · RAK${h.meshtastic_module} in slot ${h.meshtastic_slot ?? 1}`
+                : ""}{" "}
+              ·{" "}
               {h.host}:{h.port} (this Pi only)
               {h.service.restarts ? <span className="text-muted"> · {h.service.restarts} restarts</span> : null}
             </span>
@@ -300,13 +357,19 @@ export function RadioHatPanel({
  */
 export function SwitchHatDialog({ to, onClose }: { to: HatFirmware; onClose: () => void }) {
   const qc = useQueryClient();
+  const hat = useRadioHat();
+  // The HAT stays the same: only what it runs changes.
+  const model: HatModel = hat.data?.hat_model ?? "rak6421";
   const [slot, setSlot] = useState<1 | 2>(1);
   const [module, setModule] = useState<"13300" | "13302">("13300");
   const go = useMutation({
     mutationFn: () =>
       api("/api/system/radio-hat", {
         method: "POST",
-        json: to === "meshtastic" ? { action: "install", firmware: to, slot, module, use: true } : { action: "install", firmware: to, use: true },
+        json:
+          to === "meshtastic" && model === "rak6421"
+            ? ({ action: "install", firmware: to, hat_model: model, slot, module, use: true } satisfies InstallBody)
+            : ({ action: "install", firmware: to, hat_model: model, use: true } satisfies InstallBody),
       }),
     onSuccess: () => {
       // Switching the HAT switches what MeshHome runs: everything is read again.
@@ -340,7 +403,7 @@ export function SwitchHatDialog({ to, onClose }: { to: HatFirmware; onClose: () 
               ZephCore's identity, contacts and channels stay on the Pi. Meshtastic is installed with apt from its own repository
               the first time (a few minutes).
             </p>
-            <SlotFields slot={slot} module={module} onSlot={setSlot} onModule={setModule} />
+            {model === "rak6421" && <SlotFields slot={slot} module={module} onSlot={setSlot} onModule={setModule} />}
           </>
         ) : (
           <p>

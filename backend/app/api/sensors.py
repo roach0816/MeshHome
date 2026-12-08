@@ -30,6 +30,9 @@ class SensorsOut(BaseModel):
     # error (gnss). reading: the latest values, with "at" (Unix seconds).
     environment: dict[str, Any]
     gnss: dict[str, Any]
+    # The battery-backed clock (rtc0, e.g. on a HackerGadgets RPi-AIO HAT): status off | not_found |
+    # not_set | ok | off_time; name: its driver and address; offset_s: its time minus the system's.
+    clock: dict[str, Any] = {}
     config: app_settings.SensorsConfig
 
 

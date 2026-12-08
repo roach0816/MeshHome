@@ -298,8 +298,9 @@ async def network_status(ctx: AuthContext = Depends(require_auth)):
 
 class RadioHatAction(BaseModel):
     # install: set up the HAT with `firmware` (or switch it to that): "meshcore" downloads and sets
-    # up ZephCore; "meshtastic" installs meshtasticd (Meshtastic for Linux) for the RAK `module` in
-    # IO `slot`. While the HAT is MeshHome's radio, MeshHome runs that technology. Switching keeps
+    # up ZephCore; "meshtastic" installs meshtasticd (Meshtastic for Linux), on a RAK6421 for the RAK
+    # `module` in IO `slot`. `hat_model` says which HAT it is (omitted: the one set up, else the one
+    # detected). While the HAT is MeshHome's radio, MeshHome runs that technology. Switching keeps
     # the other one's identity. remove: uninstall
     # (the radio's identity is kept); restart: restart the radio service; reboot: restart the Pi
     # (needed once after SPI is enabled).
@@ -307,6 +308,7 @@ class RadioHatAction(BaseModel):
     firmware: Literal["meshcore", "meshtastic"] = "meshcore"
     slot: Literal[1, 2] = 1
     module: Literal["13300", "13302"] = "13300"
+    hat_model: Literal["rak6421", "hackergadgets-aio"] | None = None
     # install: also make the HAT MeshHome's radio, running `firmware`'s mesh (Settings → Radio
     # connection, where the mesh is chosen).
     use: bool = False
@@ -333,18 +335,21 @@ async def radio_hat_action(
             status.HTTP_409_CONFLICT, "Another system change is in progress; try again shortly"
         )
     info = await radio_hat.info()
-    if body.action == "install" and not info["available_firmware"].get(body.firmware):
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            info["unavailable_reasons"].get(body.firmware) or "The radio HAT is not available",
-        )
+    hat_model = body.hat_model or info["hat_model"]
+    model_info = next(m for m in info["hat_models"] if m["id"] == hat_model)
+    # The current HAT's reasons also carry what the installer last found here.
+    reasons = (
+        info["unavailable_reasons"] if hat_model == info["hat_model"] else model_info["unavailable_reasons"]
+    )
+    if body.action == "install" and reasons.get(body.firmware):
+        raise HTTPException(status.HTTP_409_CONFLICT, reasons[body.firmware])
     if body.action in ("remove", "restart") and not info["service"].get("installed"):
         raise HTTPException(status.HTTP_409_CONFLICT, "The radio HAT software is not set up")
     request: dict = {"action": f"hat-{body.action}" if body.action != "reboot" else "reboot"}
     detail: dict = {}
     if body.action == "install":
-        request.update(firmware=body.firmware, slot=str(body.slot), module=body.module)
-        detail = {"firmware": body.firmware, "slot": body.slot, "module": body.module}
+        request.update(firmware=body.firmware, slot=str(body.slot), module=body.module, hat_model=hat_model)
+        detail = {"firmware": body.firmware, "slot": body.slot, "module": body.module, "hat_model": hat_model}
     system_config.write_request(request)
     if body.action == "install":
         await _switch_radio_modes(db, body.firmware, use=body.use)

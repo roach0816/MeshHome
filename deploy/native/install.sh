@@ -20,10 +20,12 @@
 #                        DNS validation at one of 25 DNS providers (also offered when installing)
 #     --https-disable    remove the HTTPS front end and serve plain HTTP again
 #     --security-updates turn on Debian's automatic security updates (unattended-upgrades)
-#     --radio-hat        set up the RAK6421 radio HAT on a Raspberry Pi 4/5, or switch what it runs:
-#                        --firmware meshcore (ZephCore, MeshHome's radio) or meshtastic
-#                        (meshtasticd, for Meshtastic trackers; with --slot 1|2 and
-#                        --module 13300|13302); with --remove [--purge] remove it again
+#     --radio-hat        set up the radio HAT on a Raspberry Pi 4/5, or switch what it runs:
+#                        --hat rak6421 (RAKwireless RAK6421 WisMesh Pi HAT) or hackergadgets-aio
+#                        (HackerGadgets RPi-AIO: LoRa, GPS and clock; its GPS and clock are set
+#                        up too); --firmware meshcore (ZephCore, MeshHome's radio) or meshtastic
+#                        (meshtasticd, for Meshtastic trackers; on the RAK6421 with --slot 1|2
+#                        and --module 13300|13302); with --remove [--purge] remove it again
 #     --radio-hat-sync   after an upgrade, update the radio HAT software (run by the installer)
 #     --apply-config     apply network/HTTPS settings requested from the web UI (run by
 #                        meshhome-config.service, never by hand)
@@ -71,7 +73,8 @@ use_layout() {  # use_layout new|legacy — point every name at one layout
   HAT_DIR=/opt/$SERVICE-radio HAT_DATA=/var/lib/$SERVICE-radio HAT_SERVICE=$SERVICE-radio
   HAT_UDEV_RULE=/etc/udev/rules.d/90-$SERVICE-radio.rules
   HAT_UNIT=/etc/systemd/system/$SERVICE-radio.service HAT_STATUS=$STATE_DIR/radio-hat.json
-  HAT_FIRMWARE_FILE=$CONF_DIR/radio-hat-firmware
+  HAT_FIRMWARE_FILE=$CONF_DIR/radio-hat-firmware HAT_MODEL_FILE=$CONF_DIR/radio-hat-model
+  HAT_RTC_RULE=/etc/udev/rules.d/90-$SERVICE-rtc.rules
   MT_DROPIN=/etc/systemd/system/meshtasticd.service.d/$SERVICE.conf MT_HW_CONF=/etc/meshtasticd/config.d/$SERVICE-hat.yaml
   MT_KEY=/etc/apt/keyrings/$SERVICE-meshtastic.asc MT_SOURCES=/etc/apt/sources.list.d/$SERVICE-meshtastic.list
   HELPER_UNITS=("$SERVICE-update.service" "$SERVICE-update.path" "$SERVICE-config.service" "$SERVICE-config.path")
@@ -98,7 +101,7 @@ API_URL="${MESHHOME_API:-${MESHCORE_HOME_API:-https://api.github.com}}"
 DOWNLOAD_BASE="${MESHHOME_DOWNLOAD_BASE:-${MESHCORE_HOME_DOWNLOAD_BASE:-}}"
 
 # ---- arguments -----------------------------------------------------------------------------
-HAT_FIRMWARE="" HAT_SLOT="" HAT_MODULE=""
+HAT_FIRMWARE="" HAT_SLOT="" HAT_MODULE="" HAT_MODEL=""
 WANT_VERSION="" FROM_FILE="" PORT="" PLAIN=0 HAT_REMOVE=0 ASSUME_YES=0 MODE="" FROM_REQUEST=0 PURGE=0 REPAIR=0 CONFIG_MODE=0
 HTTPS_HOST="${MESHHOME_HTTPS_HOST:-${MESHCORE_HOME_HTTPS_HOST:-}}" HTTPS_EMAIL="${MESHHOME_HTTPS_EMAIL:-${MESHCORE_HOME_HTTPS_EMAIL:-}}"
 while (($#)); do
@@ -120,6 +123,7 @@ while (($#)); do
     --firmware) HAT_FIRMWARE="${2:?--firmware needs meshcore or meshtastic}"; shift ;;
     --slot) HAT_SLOT="${2:?--slot needs 1 or 2}"; shift ;;
     --module) HAT_MODULE="${2:?--module needs 13300 or 13302}"; shift ;;
+    --hat) HAT_MODEL="${2:?--hat needs rak6421 or hackergadgets-aio}"; shift ;;
     --radio-hat-sync) MODE=radio-hat-sync; CONFIG_MODE=1; ASSUME_YES=1 ;;
     --apply-config) MODE=apply-config; CONFIG_MODE=1; ASSUME_YES=1 ;;
     --sync-units) MODE=sync-units; CONFIG_MODE=1; ASSUME_YES=1 ;;
@@ -134,6 +138,7 @@ done
 case "$HAT_FIRMWARE" in ""|meshcore|meshtastic) ;; *) echo "--firmware: meshcore or meshtastic" >&2; exit 2 ;; esac
 case "$HAT_SLOT" in ""|1|2) ;; *) echo "--slot: 1 or 2" >&2; exit 2 ;; esac
 case "$HAT_MODULE" in ""|13300|13302) ;; *) echo "--module: 13300 or 13302" >&2; exit 2 ;; esac
+case "$HAT_MODEL" in ""|rak6421|hackergadgets-aio) ;; *) echo "--hat: rak6421 or hackergadgets-aio" >&2; exit 2 ;; esac
 
 # ---- terminal UI ---------------------------------------------------------------------------
 # An interactive terminal gets a full-screen dashboard (on the alternate screen, like `less` or
@@ -2160,7 +2165,10 @@ creds_json = json.dumps(creds) if creds else ""
 firmware = s("firmware", "meshcore")
 slot = s("slot", "1")
 module = s("module", "13300")
+hat_model = s("hat_model", "")
 if firmware not in ("meshcore", "meshtastic") or slot not in ("1", "2") or module not in ("13300", "13302"):
+    action = "invalid"
+if hat_model not in ("", "rak6421", "hackergadgets-aio"):
     action = "invalid"
 out = {
     "ACTION": action,
@@ -2169,7 +2177,7 @@ out = {
     "NEW_HTTPS_PORT": s("https_port", "443"), "NEW_REDIRECT": flag("redirect_http", True),
     "NEW_EMAIL": s("email"), "NEW_STAGING": flag("staging", False), "NEW_PROPAGATION": s("propagation_seconds", "30"),
     "NEW_TOKEN": token, "NEW_PROVIDER": provider, "RESTORE_SHA256": digest,
-    "HAT_FIRMWARE": firmware, "HAT_SLOT": slot, "HAT_MODULE": module,
+    "HAT_FIRMWARE": firmware, "HAT_SLOT": slot, "HAT_MODULE": module, "HAT_MODEL": hat_model,
 }
 for k, v in out.items():
     if re.search(r"[\x00-\x1f]", v):
@@ -2275,13 +2283,17 @@ sensor_access() {  # the app reads sensors attached to the Pi (I2C bus, serial p
   done
 }
 
-# ---- optional radio HAT (RAK6421 + RAK13300) driven by ZephCore --------------------------------
+# ---- optional radio HAT driven by ZephCore ----------------------------------------------------
 # ZephCore is a port of the MeshCore firmware that runs as a Linux program: it drives the SX1262 on
 # the HAT over SPI and serves the MeshCore companion protocol on TCP port 5000, where MeshHome
 # connects ("Radio HAT on this Pi"). It runs as its own unprivileged service that only this Pi can
 # reach. The radio's settings, contacts and channels are managed from MeshHome.
-HAT_SPIDEV=/dev/spidev0.0
+#
+# Two HATs (hat_model): the RAKwireless RAK6421 WisMesh Pi HAT ("rak6421": a RAK13300/RAK13302 in
+# IO slot 1 or 2, on SPI0) and the HackerGadgets RPi-AIO ("hackergadgets-aio": an SX1262 on SPI1,
+# plus a GPS on the serial port and a PCF85063A clock on I2C, which are set up with it).
 HAT_PROBLEM=""
+HAT_BOOT_CHANGED=0
 
 override() {  # override MESHHOME_X — a test/mirror override from the environment or the root-owned
   # env file; MESHCORE_HOME_X (the name before the rename) is read too.
@@ -2326,6 +2338,28 @@ hat_product() {  # the HAT's EEPROM identity, if the Pi firmware found one
   if [[ -n $p ]]; then printf '%s%s' "$p" "${v:+ ($v)}"; fi
 }
 
+hat_detected_model() {  # the HAT model its EEPROM names, else the RAK6421 (the RPi-AIO may report none)
+  case "$(hat_product | tr '[:upper:]' '[:lower:]')" in
+    *hackergadgets* | *rpi-aio*) echo hackergadgets-aio ;;
+    *) echo rak6421 ;;
+  esac
+}
+
+hat_model() {  # rak6421 | hackergadgets-aio: the one being set up (--hat), else the one set up, else detected
+  local m=$HAT_MODEL
+  [[ -n $m || ! -f $HAT_MODEL_FILE ]] || m=$(tr -dc 'a-z0-9-' <"$HAT_MODEL_FILE")
+  [[ -n $m ]] || m=$(hat_detected_model)
+  if [[ $m == hackergadgets-aio ]]; then echo hackergadgets-aio; else echo rak6421; fi
+}
+
+hat_model_name() { if [[ $(hat_model) == hackergadgets-aio ]]; then echo "HackerGadgets RPi-AIO HAT"; else echo "RAK6421 WisMesh Pi HAT"; fi; }
+
+hat_spidev() {  # hat_spidev [SLOT] — the SPI device of the HAT's radio (the RAK6421's IO slot 2: spidev0.1)
+  if [[ $(hat_model) == hackergadgets-aio ]]; then echo /dev/spidev1.0
+  elif [[ ${1:-1} == 2 ]]; then echo /dev/spidev0.1
+  else echo /dev/spidev0.0; fi
+}
+
 glibc_version() { getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}'; }
 version_ge() { [[ $(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1) == "$2" ]]; }  # version_ge A B: A >= B
 
@@ -2337,7 +2371,118 @@ boot_config() {
   done
 }
 
-spi_configured() { local f; f=$(boot_config); [[ -n $f && -f $f ]] && grep -qE '^[[:space:]]*dtparam=spi=on' "$f"; }
+hat_boot_lines() {  # "SECTION LINE": the boot configuration the HAT needs ([all], or [pi5] only)
+  echo "all dtparam=spi=on"
+  [[ $(hat_model) == hackergadgets-aio ]] || return 0
+  echo "all dtoverlay=spi1-1cs"           # its LoRa radio is on SPI1 (/dev/spidev1.0, CE0 = GPIO 18)
+  echo "all dtparam=i2c_arm=on"           # I2C, for its clock
+  echo "all dtoverlay=i2c-rtc,pcf85063a"  # its battery-backed clock (PCF85063A at 0x51)
+  echo "all enable_uart=1"                # the serial port its GPS sends on (GPIO 14/15)
+  echo "pi5 dtparam=uart0=on"             # Pi 5: that port is UART0 (/dev/ttyAMA0)
+  echo "pi5 dtparam=rtc=off"              # Pi 5: the HAT's clock, not the Pi's own, keeps the time
+}
+
+hat_boot_missing() {  # the lines of hat_boot_lines not in the boot configuration yet
+  local f text="" sec line
+  f=$(boot_config)
+  [[ -n $f && -f $f ]] && text=$(sed 's/^[[:space:]]*//;s/[[:space:]]*$//' "$f")
+  while read -r sec line; do
+    grep -qFx -- "$line" <<<"$text" || echo "$sec $line"
+  done < <(hat_boot_lines)
+}
+
+hat_boot_summary() { cut -d' ' -f2- | paste -sd' ' - | sed 's/ /, /g'; }  # "SECTION LINE" lines -> "a, b"
+
+hat_boot_apply() {  # add the missing lines to config.txt (backed up first); sets HAT_BOOT_CHANGED
+  local f missing
+  f=$(boot_config); missing=$(hat_boot_missing)
+  [[ -n $missing ]] || return 0
+  if [[ -z $f ]]; then
+    warn "No boot configuration file found: add these to config.txt yourself, then restart the Pi: $(hat_boot_summary <<<"$missing")"
+    return 0
+  fi
+  cp -p "$f" "$f.meshcore-home.bak"
+  {
+    printf '\n# Added by MeshHome for the radio HAT (%s)\n[all]\n' "$(hat_model_name)"
+    awk '$1 == "all" { print $2 }' <<<"$missing"
+    if grep -q '^pi5 ' <<<"$missing"; then
+      printf '[pi5]\n'; awk '$1 == "pi5" { print $2 }' <<<"$missing"; printf '[all]\n'
+    fi
+  } >>"$f"
+  HAT_BOOT_CHANGED=1
+  ok "Added to $f: $(hat_boot_summary <<<"$missing") (previous version saved as $f.meshcore-home.bak)"
+}
+
+hat_cmdline() { local f; f=$(boot_config); [[ -z $f ]] || printf '%s/cmdline.txt' "$(dirname "$f")"; }
+
+hat_serial_console() {  # the login console on the GPS's serial port, if cmdline.txt has one (RPi-AIO)
+  [[ $(hat_model) == hackergadgets-aio ]] || return 0
+  local c; c=$(hat_cmdline)
+  [[ -n $c && -f $c ]] || return 0
+  tr ' ' '\n' <"$c" | grep -E '^console=(serial0|ttyS0|ttyAMA0),' | paste -sd' ' - || true
+}
+
+hat_serial_console_off() {  # remove it, so the GPS has the port to itself (cmdline.txt stays one line)
+  local c cons; cons=$(hat_serial_console)
+  [[ -n $cons ]] || return 0
+  c=$(hat_cmdline)
+  cp -p "$c" "$c.meshcore-home.bak"
+  awk '{ out = ""; for (i = 1; i <= NF; i++) if ($i !~ /^console=(serial0|ttyS0|ttyAMA0),/) out = out (out == "" ? "" : " ") $i; print out }' \
+    "$c.meshcore-home.bak" >"$c"
+  HAT_BOOT_CHANGED=1
+  ok "Turned off the login console on the serial port ($cons) in $c, for the GPS (previous version saved as $c.meshcore-home.bak)"
+}
+
+# The RPi-AIO's clock: the kernel loads its driver too late to set the time from it at boot, and
+# Debian's own udev hook does nothing under systemd, so MeshHome's rule sets the system time from it
+# when it appears. Once the time is synchronised over the network, the kernel keeps the clock
+# (rtc0) right. hwclock comes with util-linux-extra.
+hat_rtc_rule() {
+  [[ $(hat_model) == hackergadgets-aio ]] || return 0
+  local hw; hw=$(command -v hwclock || true)
+  if [[ -z $hw ]]; then
+    if ((CONFIG_MODE)) || ((ASSUME_YES)); then
+      run_bg "Installing hwclock (util-linux-extra)" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends util-linux-extra || true
+    else
+      apt_review_install "Install hwclock, to set the time from the HAT's clock at startup?" skip util-linux-extra || true
+    fi
+    hw=$(command -v hwclock || true)
+  fi
+  if [[ -z $hw ]]; then warn "hwclock is not installed, so the time is not set from the HAT's clock at startup"; return 0; fi
+  install -d -m 755 "$(dirname "$HAT_RTC_RULE")"
+  cat >"$HAT_RTC_RULE" <<RULE
+# MeshHome radio HAT (HackerGadgets RPi-AIO): set the system time from its battery-backed clock
+# (PCF85063A) when the clock appears at startup, before the network time is known.
+ACTION=="add", SUBSYSTEM=="rtc", ATTR{name}=="rtc-pcf85063*", RUN+="$hw --rtc=/dev/%k --hctosys --utc"
+RULE
+  command -v udevadm >/dev/null && udevadm control --reload-rules >>"$LOG_FILE" 2>&1 || true
+  ok "The time is set from the HAT's clock at startup ($HAT_RTC_RULE)"
+}
+
+hat_note_changes() {  # the boot configuration, serial console and clock changes, for the list shown before setup
+  local bootcfg missing cons
+  bootcfg=$(boot_config); missing=$(hat_boot_missing); cons=$(hat_serial_console)
+  [[ -z $missing ]] || note "  • Add to ${bootcfg:-the boot configuration}: $(hat_boot_summary <<<"$missing")"
+  [[ -z $cons ]] || note "  • Turn off the login console on the serial port ($cons), so the GPS can use it"
+  [[ -z $missing && -z $cons ]] || note "    The Pi needs ${B}one restart${N} afterwards"
+  if [[ $(hat_model) == hackergadgets-aio ]]; then
+    [[ -f $HAT_RTC_RULE ]] || note "  • Set the time from the HAT's clock at every startup (a udev rule; installs hwclock if needed)"
+    grep -q 'dtparam=rtc=off' <<<"$missing" && note "    On a Pi 5 the HAT's battery-backed clock replaces the Pi's own (dtparam=rtc=off)"
+  fi
+  return 0
+}
+
+hat_choose_model() {  # interactive setup without --hat: which HAT is it (asked once, then remembered)
+  [[ -z $HAT_MODEL && ! -f $HAT_MODEL_FILE ]] || return 0
+  if ((ASSUME_YES)) || [[ ! -r $TTY_IN ]]; then return 0; fi
+  note "${B}Which radio HAT is on this Pi?${N}"
+  note "  1  RAKwireless RAK6421 WisMesh Pi HAT (with a RAK13300 or RAK13302)"
+  note "  2  HackerGadgets RPi-AIO (RTL-SDR, LoRa, GPS and clock)"
+  local pick; ask pick "Choose 1 or 2" "$([[ $(hat_detected_model) == hackergadgets-aio ]] && echo 2 || echo 1)"
+  if [[ $pick == 2 ]]; then HAT_MODEL=hackergadgets-aio; else HAT_MODEL=rak6421; fi
+}
+
+hat_save_model() { printf '%s\n' "$(hat_model)" >"$HAT_MODEL_FILE"; }
 
 meshtastic_present() {
   [[ -x /usr/bin/meshtasticd || -x /usr/sbin/meshtasticd ]] && return 0
@@ -2378,7 +2523,7 @@ hat_software_names() {
 
 mt_installed_version() { dpkg-query -W -f='${Version}' meshtasticd 2>/dev/null || true; }
 
-mt_hat_choice() {  # "MODULE SLOT" that meshtasticd is set up for (from MeshHome's hardware file)
+mt_hat_choice() {  # "MODULE SLOT" that meshtasticd is set up for on a RAK6421 (from MeshHome's hardware file)
   [[ -f $MT_HW_CONF ]] && sed -n 's/^# MeshHome: RAK\([0-9]*\) in IO slot \([12]\).*/\1 \2/p' "$MT_HW_CONF" | head -n1
 }
 
@@ -2387,9 +2532,13 @@ os_release() {  # os_release FIELD — from /etc/os-release (MESHHOME_OS_RELEASE
   [[ -r $f ]] && sed -n "s/^$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}\$/\1/p" "$f" | head -n1
 }
 
-hat_installed_version() {
+hat_installed_version() {  # the ZephCore build in use: VERSION (RAK6421) or VERSION+MODEL (other HATs)
   local t; t=$(readlink -f "$HAT_DIR/zephcore" 2>/dev/null || true)
   [[ -n $t && -f $t ]] && basename "$t" | sed 's/^zephcore-//'
+}
+
+zc_build() {  # the ZephCore build this release pins for the HAT: named like hat_installed_version
+  if [[ $(hat_model) == rak6421 ]]; then echo "$ZEPHCORE_VERSION"; else echo "$ZEPHCORE_VERSION+$(hat_model)"; fi
 }
 
 hat_port() { if [[ $(hat_firmware) == meshtastic ]]; then echo "${MESHTASTIC_PORT:-4403}"; else echo "${ZEPHCORE_PORT:-5000}"; fi; }
@@ -2398,19 +2547,23 @@ hat_listening() { [[ -n $(ss -Hltn "sport = :$(hat_port)" 2>/dev/null) ]]; }
 
 hat_status() {  # hat_status STATE MESSAGE [FIRMWARE] — facts and progress for the web UI (world-readable, no secrets)
   [[ -d $STATE_DIR ]] || return 0
-  local fw choice
-  fw=${3:-$(hat_firmware)}; choice=$(mt_hat_choice)
-  python3 - "$HAT_STATUS" "$1" "$2" "${ZEPHCORE_VERSION:-}" "$(hat_installed_version)" "$(hat_board)" \
+  local fw choice installed
+  fw=${3:-$(hat_firmware)}; choice=$(mt_hat_choice); installed=$(hat_installed_version)
+  python3 - "$HAT_STATUS" "$1" "$2" "${ZEPHCORE_VERSION:-}" "${installed%%+*}" "$(hat_board)" \
     "$(pi_model)" "$(hat_product)" "$(glibc_version)" "$(boot_config)" "$fw" "$(mt_installed_version)" \
-    "${choice% *}" "${choice#* }" <<'PY' || true
+    "${choice% *}" "${choice#* }" "$(hat_model)" "$(hat_boot_missing | hat_boot_summary)" "$(hat_serial_console)" <<'PY' || true
 import json, os, sys, time
 path, state, message, pinned, installed, board, model, product, glibc, bootcfg, fw, mt, module, slot = sys.argv[1:15]
+hat_model, boot_missing, serial_console = sys.argv[15:18]
 data = {
     "state": state, "message": message, "pinned_version": pinned or None,
     "installed_version": installed or None, "board": board or None, "model": model or None,
     "hat_product": product or None, "glibc": glibc or None, "boot_config": bootcfg or None,
     "firmware": fw or None, "meshtastic_version": mt or None,
     "meshtastic_module": module or None, "meshtastic_slot": int(slot) if slot.isdigit() else None,
+    # Which HAT, and what the boot configuration still lacks for it (after setup: nothing).
+    "hat_model": hat_model or None, "boot_missing": boot_missing or None,
+    "serial_console": serial_console or None,
     "updated_at": time.time(),
 }
 tmp = path + ".tmp"
@@ -2429,7 +2582,11 @@ hat_check() {  # sets HAT_PROBLEM and returns 1 if the radio HAT software cannot
   fi
   if [[ -z $(hat_board) ]]; then
     local model; model=$(pi_model)
-    HAT_PROBLEM="The RAK6421 radio HAT works on a Raspberry Pi 4 or 5 (this computer: ${model:-not a Raspberry Pi})"
+    HAT_PROBLEM="The radio HAT works on a Raspberry Pi 4 or 5 (this computer: ${model:-not a Raspberry Pi})"
+    return 1
+  fi
+  if [[ $(hat_model) == hackergadgets-aio && -z ${ZEPHCORE_HGAIO_SHA256:-} ]]; then
+    HAT_PROBLEM="ZephCore (MeshCore) for the HackerGadgets RPi-AIO HAT is not published for this release yet. Choose Meshtastic for now."
     return 1
   fi
   local g; g=$(glibc_version)
@@ -2451,7 +2608,7 @@ hat_check_meshtastic() {  # sets HAT_PROBLEM and returns 1 if meshtasticd cannot
   fi
   if [[ -z $(hat_board) ]]; then
     local model; model=$(pi_model)
-    HAT_PROBLEM="The RAK6421 radio HAT works on a Raspberry Pi 4 or 5 (this computer: ${model:-not a Raspberry Pi})"
+    HAT_PROBLEM="The radio HAT works on a Raspberry Pi 4 or 5 (this computer: ${model:-not a Raspberry Pi})"
     return 1
   fi
   local id ver; id=$(os_release ID) ver=$(os_release VERSION_ID)
@@ -2466,10 +2623,17 @@ hat_check_meshtastic() {  # sets HAT_PROBLEM and returns 1 if meshtasticd cannot
 }
 
 hat_download() {  # hat_download — fetch and verify the pinned ZephCore build into $HAT_DIR; returns 1 on failure
-  local board asset sha base tmp
-  board=$(hat_board)
-  if [[ $board == pi5 ]]; then asset=$ZEPHCORE_PI5_ASSET sha=$ZEPHCORE_PI5_SHA256; else asset=$ZEPHCORE_PI4_ASSET sha=$ZEPHCORE_PI4_SHA256; fi
-  base=$(override MESHHOME_ZEPHCORE_BASE); base=${base:-$ZEPHCORE_BASE_URL}
+  local board asset sha base tmp build
+  board=$(hat_board) build=$(zc_build)
+  base=$(override MESHHOME_ZEPHCORE_BASE)
+  if [[ $(hat_model) == hackergadgets-aio ]]; then
+    # MeshHome's own build (one for the Pi 4 and the Pi 5), published on MeshHome's pre-release.
+    asset=$ZEPHCORE_HGAIO_ASSET sha=$ZEPHCORE_HGAIO_SHA256 base=${base:-$ZEPHCORE_HGAIO_BASE_URL} board=$(hat_model)
+  elif [[ $board == pi5 ]]; then
+    asset=$ZEPHCORE_PI5_ASSET sha=$ZEPHCORE_PI5_SHA256 base=${base:-$ZEPHCORE_BASE_URL}
+  else
+    asset=$ZEPHCORE_PI4_ASSET sha=$ZEPHCORE_PI4_SHA256 base=${base:-$ZEPHCORE_BASE_URL}
+  fi
   tmp=$(mktemp)
   if ! run_bg "Downloading ZephCore $ZEPHCORE_VERSION" curl -fsSL --retry 3 -o "$tmp" "$base/$asset"; then
     rm -f "$tmp"; HAT_PROBLEM="Could not download $base/$asset (check internet access)"; return 1
@@ -2478,7 +2642,7 @@ hat_download() {  # hat_download — fetch and verify the pinned ZephCore build 
     rm -f "$tmp"; HAT_PROBLEM="The ZephCore download failed its SHA-256 check, so it was not installed"; return 1
   fi
   install -d -m 755 "$HAT_DIR"
-  install -m 755 "$tmp" "$HAT_DIR/zephcore-$ZEPHCORE_VERSION"
+  install -m 755 "$tmp" "$HAT_DIR/zephcore-$build"
   rm -f "$tmp"
   ok "Downloaded and verified ZephCore $ZEPHCORE_VERSION ($board build)"
 }
@@ -2491,6 +2655,10 @@ hat_install_files() {  # the start script and unit from the release (also refres
   local src; src=$(hat_src) || return 1
   install -m 755 "$src/radio-hat-run" "$HAT_DIR/run"
   put_unit "$src/systemd" "$HAT_SERVICE.service" || true
+  # The HAT's SPI device: the unit waits for it, and the start script hands it to ZephCore.
+  install -d -m 755 "$HAT_UNIT.d"
+  printf '# Written by MeshHome (install.sh) for the %s.\n[Unit]\nConditionPathExists=\nConditionPathExists=%s\n\n[Service]\nEnvironment=MESHHOME_HAT_SPIDEV=%s\n' \
+    "$(hat_model_name)" "$(hat_spidev)" "$(hat_spidev)" >"$HAT_UNIT.d/hat.conf"
   if hat_test_mode; then
     # Testing in a container: no SPI device, so start without it (the radio itself stays absent).
     install -d -m 755 "$HAT_UNIT.d"
@@ -2508,7 +2676,28 @@ hat_wait_ready() {  # hat_wait_ready SECONDS — the companion port is listening
   return 1
 }
 
-hat_install() {  # interactive or web-UI setup (HAT_FIRMWARE); returns 1 (without exiting) if not set up
+hat_note_not_detected() {  # the Pi reported no HAT: say what to check
+  [[ -z $(hat_product) ]] && ! hat_test_mode || return 0
+  if [[ $(hat_model) == hackergadgets-aio ]]; then
+    note "${Y}The Pi did not report a HAT${N} (the RPi-AIO may not identify itself). Check that it is seated, with the LoRa antenna attached."
+  else
+    note "${Y}The Pi did not report a HAT.${N} Check that the RAK6421 is seated, with the radio module in its IO slot and the antenna attached."
+  fi
+}
+
+hat_boot_setup() {  # what the Pi itself needs for the HAT: boot configuration, serial port, clock
+  hat_boot_apply
+  hat_serial_console_off
+  hat_rtc_rule
+}
+
+hat_needs_reboot() {  # the boot configuration changed, or the radio's SPI device is not there yet
+  hat_test_mode && return 1
+  ((HAT_BOOT_CHANGED)) || [[ ! -e $(hat_spidev "${1:-1}") ]]
+}
+
+hat_install() {  # interactive or web-UI setup (HAT_MODEL, HAT_FIRMWARE); returns 1 (without exiting) if not set up
+  hat_choose_model
   local fw=$HAT_FIRMWARE
   if [[ -z $fw ]]; then
     local cur; cur=$(hat_firmware)
@@ -2533,12 +2722,11 @@ hat_install_meshcore() {
   local bootcfg product
   bootcfg=$(boot_config); product=$(hat_product)
   ((TUI_ON)) || printf '\n'
-  note "${B}Radio HAT${N} on this $(pi_model)${product:+ · detected: $product}"
-  [[ -n $product ]] || hat_test_mode ||
-    note "${Y}The Pi did not report a HAT.${N} Check that the RAK6421 is seated, with the radio module in IO slot 1 and the antenna attached."
+  note "${B}Radio HAT${N} ($(hat_model_name)) on this $(pi_model)${product:+ · detected: $product}"
+  hat_note_not_detected
   note "${B}These changes will be made:${N}"
   note "  • Download ZephCore $ZEPHCORE_VERSION (MeshCore for Linux, MIT licence, about 5 MB) from GitHub, check its SHA-256 and install it in $HAT_DIR"
-  spi_configured || note "  • Turn on SPI in ${bootcfg:-the boot configuration} (dtparam=spi=on); the Pi needs ${B}one restart${N} afterwards"
+  hat_note_changes
   note "  • Create the system user $HAT_USER, allowed to use the SPI and GPIO devices and nothing else"
   note "  • Install the service $HAT_SERVICE: starts at boot, restarts if it stops, and only this Pi can connect to it (port $ZEPHCORE_PORT)"
   note "  • Keep the radio's identity, contacts and channels in $HAT_DATA"
@@ -2546,13 +2734,16 @@ hat_install_meshcore() {
   note "${Y}ZephCore starts on 869.618 MHz, the EU/UK frequency.${N} Before using it, set your region's frequency in MeshHome → Settings → Node settings."
   ask_yn "Set up the radio HAT?" y || { info "Skipped. Set it up later with: sudo $CLI_NAME radio-hat"; hat_status absent "Not set up"; return 1; }
 
-  if [[ $(hat_installed_version) == "$ZEPHCORE_VERSION" && -x $HAT_DIR/zephcore ]]; then
+  local build; build=$(zc_build)
+  if [[ $(hat_installed_version) == "$build" && -x $HAT_DIR/zephcore ]]; then
     ok "ZephCore $ZEPHCORE_VERSION is already downloaded"
   else
     hat_status installing "Downloading ZephCore $ZEPHCORE_VERSION" meshcore
     if ! hat_download; then warn "$HAT_PROBLEM"; hat_status failed "$HAT_PROBLEM"; return 1; fi
   fi
-  hat_activate_binary "$ZEPHCORE_VERSION"
+  hat_activate_binary "$build"
+  # A build for another HAT (the HAT was changed) is not needed any more.
+  find "$HAT_DIR" -maxdepth 1 -type f -name 'zephcore-*' ! -name "zephcore-$build" -delete 2>/dev/null || true
   mt_stop
 
   hat_status installing "Setting up the radio service" meshcore
@@ -2576,22 +2767,14 @@ RULE
   fi
   ok "System user $HAT_USER with access to SPI and GPIO"
 
-  if ! spi_configured; then
-    if [[ -z $bootcfg ]]; then
-      warn "No boot configuration file found: turn on SPI with raspi-config (Interface Options → SPI)"
-    else
-      cp -p "$bootcfg" "$bootcfg.meshcore-home.bak"
-      printf '\n# Added by MeshHome for the radio HAT (SPI bus for the LoRa module)\n[all]\ndtparam=spi=on\n' >>"$bootcfg"
-      ok "Turned on SPI in $bootcfg (previous version saved as $bootcfg.meshcore-home.bak)"
-    fi
-  fi
-
+  hat_boot_setup
   hat_install_files || { hat_status failed "Radio HAT files are missing from this release"; return 1; }
   printf 'meshcore\n' >"$HAT_FIRMWARE_FILE"
+  hat_save_model
   systemctl enable "$HAT_SERVICE" >>"$LOG_FILE" 2>&1
-  if [[ ! -e $HAT_SPIDEV ]] && ! hat_test_mode; then
-    hat_status needs_reboot "Restart the Pi to finish: SPI was just turned on. The radio starts automatically afterwards."
-    warn "Restart the Pi to finish setting up the radio HAT (SPI was just turned on): sudo reboot"
+  if hat_needs_reboot; then
+    hat_status needs_reboot "Restart the Pi to finish: the boot configuration was just changed. The radio starts automatically afterwards."
+    warn "Restart the Pi to finish setting up the radio HAT (the boot configuration was just changed): sudo reboot"
     step_note "ZephCore $ZEPHCORE_VERSION · restart the Pi to finish"
     return 0
   fi
@@ -2611,8 +2794,9 @@ RULE
 # ---- the radio HAT with Meshtastic (meshtasticd) ----------------------------------------------
 # meshtasticd comes from Meshtastic's apt repository (meshtasticd.lock: its signing key's fingerprint
 # is checked, and the key is trusted for that repository only). MeshHome adds a hardware file for
-# the RAK module and slot, and a systemd drop-in so that only this Pi can reach its API (port 4403,
-# no password) and it waits for the SPI bus. Its identity and channels stay in /var/lib/meshtasticd.
+# the HAT (the RAK6421's module and slot, or the RPi-AIO's pins), and a systemd drop-in so that only
+# this Pi can reach its API (port 4403, no password) and it waits for the SPI bus. Its identity and
+# channels stay in /var/lib/meshtasticd.
 
 mt_stop() {  # stop and mask meshtasticd set up by MeshHome (switching the HAT to ZephCore)
   mt_managed || return 0
@@ -2621,22 +2805,34 @@ mt_stop() {  # stop and mask meshtasticd set up by MeshHome (switching the HAT t
   ok "Stopped Meshtastic (meshtasticd); its identity and channels are kept for switching back"
 }
 
-mt_spidev() { if [[ ${1:-1} == 2 ]]; then echo /dev/spidev0.1; else echo /dev/spidev0.0; fi; }
-
 mt_dropin() {  # mt_dropin SLOT — the systemd drop-in for meshtasticd
   install -d -m 755 "$(dirname "$MT_DROPIN")"
   {
     printf '# Written by MeshHome (install.sh) for the radio HAT; removed with it.\n[Unit]\n'
     printf '# The SPI bus only appears after "dtparam=spi=on" and a restart of the Pi.\n'
-    if hat_test_mode; then printf 'ConditionPathExists=\n'; else printf 'ConditionPathExists=%s\n' "$(mt_spidev "$1")"; fi
+    if hat_test_mode; then printf 'ConditionPathExists=\n'; else printf 'ConditionPathExists=%s\n' "$(hat_spidev "$1")"; fi
     printf '\n[Service]\n# Its API (port 4403) and web server have no password, so only this Pi may connect to them.\n'
     printf 'IPAddressDeny=any\nIPAddressAllow=localhost\n'
   } >"$MT_DROPIN"
 }
 
-mt_hw_config() {  # mt_hw_config MODULE SLOT — use meshtasticd's own file for the RAK6421 with that module and slot
+# The HackerGadgets RPi-AIO's radio, from HackerGadgets' RPi-AIO instructions (meshtasticd has no
+# file of its own for it). Its GPS is left to MeshHome, which reads it (two programs can't share
+# the serial port).
+MT_HGAIO_LORA='Lora:
+  Module: sx1262
+  DIO2_AS_RF_SWITCH: true
+  DIO3_TCXO_VOLTAGE: true
+  IRQ: 26
+  Busy: 24
+  Reset: 25
+  spidev: spidev1.0'
+
+mt_hw_config() {  # mt_hw_config MODULE SLOT — the hardware file: meshtasticd's own for a RAK6421 with that module and slot, or the RPi-AIO's
   local src="/etc/meshtasticd/available.d/lora-RAK6421-$1-slot$2.yaml"
-  [[ -f $src ]] || { HAT_PROBLEM="meshtasticd has no settings for a RAK$1 in slot $2 ($src)"; return 1; }
+  if [[ $(hat_model) != hackergadgets-aio && ! -f $src ]]; then
+    HAT_PROBLEM="meshtasticd has no settings for a RAK$1 in slot $2 ($src)"; return 1
+  fi
   install -d -m 755 "$(dirname "$MT_HW_CONF")"
   # Its node number comes from a MAC address, which meshtasticd needs named: the Pi's own Ethernet
   # (fixed, even with no cable plugged in), else its Wi-Fi.
@@ -2645,8 +2841,12 @@ mt_hw_config() {  # mt_hw_config MODULE SLOT — use meshtasticd's own file for 
   [[ -n $iface ]] || iface=$(find /sys/class/net -mindepth 1 -maxdepth 1 ! -name lo -printf '%f\n' 2>/dev/null | sort | head -n1)
   [[ -n $iface ]] || { HAT_PROBLEM="No network interface to give meshtasticd its MAC address"; return 1; }
   {
-    printf '# MeshHome: RAK%s in IO slot %s (a copy of %s)\n' "$1" "$2" "$src"
-    cat "$src"
+    if [[ $(hat_model) == hackergadgets-aio ]]; then
+      printf '# MeshHome: HackerGadgets RPi-AIO (LoRa on SPI1, from HackerGadgets'"'"' instructions)\n%s\n' "$MT_HGAIO_LORA"
+    else
+      printf '# MeshHome: RAK%s in IO slot %s (a copy of %s)\n' "$1" "$2" "$src"
+      cat "$src"
+    fi
     printf '\n# MeshHome: the node number comes from the MAC address of %s.\nGeneral:\n  MACAddressSource: %s\n' "$iface" "$iface"
   } >"$MT_HW_CONF"
   chmod 644 "$MT_HW_CONF"
@@ -2694,14 +2894,20 @@ hat_install_meshtastic() {
   if ! hat_check_meshtastic; then
     warn "$HAT_PROBLEM"; hat_status unsupported "$HAT_PROBLEM" meshtastic; return 1
   fi
-  local module=${HAT_MODULE:-13300} slot=${HAT_SLOT:-1} bootcfg product
-  bootcfg=$(boot_config); product=$(hat_product)
+  local module=${HAT_MODULE:-13300} slot=${HAT_SLOT:-1} product
+  [[ $(hat_model) == rak6421 ]] || slot=1
+  product=$(hat_product)
   ((TUI_ON)) || printf '\n'
-  note "${B}Radio HAT with Meshtastic${N} on this $(pi_model)${product:+ · detected: $product}"
+  note "${B}Radio HAT with Meshtastic${N} ($(hat_model_name)) on this $(pi_model)${product:+ · detected: $product}"
+  hat_note_not_detected
   note "${B}These changes will be made:${N}"
   note "  • Add Meshtastic's package repository (download.opensuse.org; its key is checked) and install meshtasticd, Meshtastic for Linux (GPL-3.0), with apt. apt keeps it up to date."
-  note "  • Set it up for the RAK6421 with a RAK$module in IO slot $slot"
-  spi_configured || note "  • Turn on SPI in ${bootcfg:-the boot configuration} (dtparam=spi=on); the Pi needs ${B}one restart${N} afterwards"
+  if [[ $(hat_model) == hackergadgets-aio ]]; then
+    note "  • Set it up for the HackerGadgets RPi-AIO (its LoRa radio on SPI1; MeshHome reads the GPS itself)"
+  else
+    note "  • Set it up for the RAK6421 with a RAK$module in IO slot $slot"
+  fi
+  hat_note_changes
   [[ -f $HAT_UNIT ]] && note "  • Stop ZephCore (MeshCore): its identity, contacts and channels are kept, for switching back. MeshHome has no MeshCore radio until then."
   note "  • Only this Pi can connect to meshtasticd (port ${MESHTASTIC_PORT:-4403}); MeshHome follows Meshtastic trackers through it"
   ask_yn "Set up the radio HAT with Meshtastic?" y || { info "Skipped."; hat_status "$( [[ -n $(hat_firmware) ]] && echo ready || echo absent)" "Not changed"; return 1; }
@@ -2721,20 +2927,13 @@ hat_install_meshtastic() {
   if ! mt_apt_install; then warn "$HAT_PROBLEM"; hat_status failed "$HAT_PROBLEM" meshtastic; return 1; fi
   if ! mt_hw_config "$module" "$slot"; then warn "$HAT_PROBLEM"; hat_status failed "$HAT_PROBLEM" meshtastic; return 1; fi
   printf 'meshtastic\n' >"$HAT_FIRMWARE_FILE"
+  hat_save_model
 
-  if ! spi_configured; then
-    if [[ -z $bootcfg ]]; then
-      warn "No boot configuration file found: turn on SPI with raspi-config (Interface Options → SPI)"
-    else
-      cp -p "$bootcfg" "$bootcfg.meshcore-home.bak"
-      printf '\n# Added by MeshHome for the radio HAT (SPI bus for the LoRa module)\n[all]\ndtparam=spi=on\n' >>"$bootcfg"
-      ok "Turned on SPI in $bootcfg (previous version saved as $bootcfg.meshcore-home.bak)"
-    fi
-  fi
+  hat_boot_setup
   systemctl enable meshtasticd >>"$LOG_FILE" 2>&1 || true
-  if [[ ! -e $(mt_spidev "$slot") ]] && ! hat_test_mode; then
-    hat_status needs_reboot "Restart the Pi to finish: SPI was just turned on. Meshtastic starts automatically afterwards." meshtastic
-    warn "Restart the Pi to finish setting up the radio HAT (SPI was just turned on): sudo reboot"
+  if hat_needs_reboot "$slot"; then
+    hat_status needs_reboot "Restart the Pi to finish: the boot configuration was just changed. Meshtastic starts automatically afterwards." meshtastic
+    warn "Restart the Pi to finish setting up the radio HAT (the boot configuration was just changed): sudo reboot"
     step_note "meshtasticd · restart the Pi to finish"
     return 0
   fi
@@ -2767,7 +2966,10 @@ hat_remove() {  # hat_remove PURGE(0/1) — remove the radio HAT software; PURGE
   rm -rf "${HAT_UNIT:?}.d" "${HAT_DIR:?}"
   rm -f "${HAT_UDEV_RULE:?}"
   mt_remove "$1"
-  rm -f "$HAT_FIRMWARE_FILE"
+  rm -f "$HAT_FIRMWARE_FILE" "$HAT_MODEL_FILE"
+  # The RPi-AIO's clock keeps setting the time at startup (like SPI, the boot configuration stays),
+  # unless the radio's identity is deleted too, or MeshHome is uninstalled.
+  if (($1)) || [[ $MODE == uninstall ]]; then rm -f "${HAT_RTC_RULE:?}"; fi
   systemctl daemon-reload
   if (($1)); then
     rm -rf "${HAT_DATA:?}"
@@ -2791,28 +2993,28 @@ hat_sync() {  # --radio-hat-sync: after an upgrade, bring an installed HAT to th
   fi
   [[ -f $HAT_UNIT ]] || return 0
   hat_lock || return 0
-  local cur; cur=$(hat_installed_version)
+  local cur build; cur=$(hat_installed_version) build=$(zc_build)
   hat_install_files || return 0
-  if [[ $cur == "$ZEPHCORE_VERSION" ]]; then
-    if [[ -e $HAT_SPIDEV ]] || hat_test_mode; then systemctl try-restart "$HAT_SERVICE" >>"$LOG_FILE" 2>&1 || true; fi
-    hat_status "$( (systemctl is-active --quiet "$HAT_SERVICE") && echo ready || echo installed)" "ZephCore $cur"
+  if [[ $cur == "$build" ]]; then
+    if [[ -e $(hat_spidev) ]] || hat_test_mode; then systemctl try-restart "$HAT_SERVICE" >>"$LOG_FILE" 2>&1 || true; fi
+    hat_status "$( (systemctl is-active --quiet "$HAT_SERVICE") && echo ready || echo installed)" "ZephCore ${cur%%+*}"
     return 0
   fi
-  log "radio HAT: ZephCore ${cur:-none} -> $ZEPHCORE_VERSION"
+  log "radio HAT: ZephCore ${cur:-none} -> $build"
   if ! hat_check; then hat_status failed "Could not update ZephCore: $HAT_PROBLEM"; return 1; fi
   if ! hat_download; then hat_status failed "Could not update ZephCore: $HAT_PROBLEM"; return 1; fi
-  hat_activate_binary "$ZEPHCORE_VERSION"
-  if [[ ! -e $HAT_SPIDEV ]] && ! hat_test_mode; then hat_status needs_reboot "Restart the Pi to start the radio"; return 0; fi
+  hat_activate_binary "$build"
+  if [[ ! -e $(hat_spidev) ]] && ! hat_test_mode; then hat_status needs_reboot "Restart the Pi to start the radio"; return 0; fi
   systemctl restart "$HAT_SERVICE" >>"$LOG_FILE" 2>&1 || true
   if hat_wait_ready 30; then
-    [[ -n $cur && $cur != "$ZEPHCORE_VERSION" ]] && rm -f "$HAT_DIR/zephcore-$cur"
+    [[ -n $cur && $cur != "$build" ]] && rm -f "$HAT_DIR/zephcore-$cur"
     hat_status ready "Updated to ZephCore $ZEPHCORE_VERSION"
     return 0
   fi
   if [[ -n $cur && -f $HAT_DIR/zephcore-$cur ]]; then  # roll back to the version that worked
     hat_activate_binary "$cur"
     systemctl restart "$HAT_SERVICE" >>"$LOG_FILE" 2>&1 || true
-    rm -f "$HAT_DIR/zephcore-$ZEPHCORE_VERSION"
+    rm -f "$HAT_DIR/zephcore-$build"
     hat_status ready "ZephCore $ZEPHCORE_VERSION did not start; kept $cur"
   else
     hat_status failed "ZephCore $ZEPHCORE_VERSION did not start"
@@ -3165,10 +3367,10 @@ main() {
       steps_done; tui_end
       if [[ $(hat_firmware) == meshtastic ]]; then
         printf '\n  %s✓ Radio HAT set up with Meshtastic.%s In MeshHome choose %sSettings → Tracking → Meshtastic → Radio HAT on this Pi%s.\n' "$G" "$N" "$B" "$N"
-        [[ -e $(mt_spidev "${HAT_SLOT:-1}") ]] || hat_test_mode || printf '  %sRestart the Pi first (SPI was just turned on): sudo reboot%s\n' "$Y" "$N"
+        hat_needs_reboot "${HAT_SLOT:-1}" && printf '  %sRestart the Pi first (the boot configuration was just changed): sudo reboot%s\n' "$Y" "$N"
       else
         printf '\n  %s✓ Radio HAT set up.%s In MeshHome choose %sSettings → Radio connection → Radio HAT on this Pi%s.\n' "$G" "$N" "$B" "$N"
-        [[ -e $HAT_SPIDEV ]] || hat_test_mode || printf '  %sRestart the Pi first (SPI was just turned on): sudo reboot%s\n' "$Y" "$N"
+        hat_needs_reboot && printf '  %sRestart the Pi first (the boot configuration was just changed): sudo reboot%s\n' "$Y" "$N"
       fi
       printf '\n'
     else
@@ -3250,8 +3452,8 @@ main() {
     local product; product=$(hat_product)
     if [[ -n $product ]]; then
       note "A HAT was detected: ${B}$product${N}."
-      if ask_yn "Set up the radio HAT (RAK6421) on this Pi?" y; then hat_install || step_skip "Not set up"; else step_skip "Skipped"; fi
-    elif ask_yn "Set up a RAK6421 radio HAT on this Pi? (no HAT was detected)" n; then
+      if ask_yn "Set up the radio HAT on this Pi?" y; then hat_install || step_skip "Not set up"; else step_skip "Skipped"; fi
+    elif ask_yn "Set up a radio HAT (RAK6421 or HackerGadgets RPi-AIO) on this Pi? (no HAT was detected)" n; then
       hat_install || step_skip "Not set up"
     else
       info "Skipped. Set it up later with: sudo $CLI_NAME radio-hat"
