@@ -833,7 +833,7 @@ apt_review_install() {
   for name in "${missing[@]}"; do ((${#name} > namew)) && namew=${#name}; done
   for line in "${inst[@]}"; do
     name=${line%% *}; ver=${line#* }
-    if printf '%s\n' "${missing[@]}" | grep -qx "$name"; then
+    if grep -qx "$name" < <(printf '%s\n' "${missing[@]}"); then
       desc=$(apt-cache show --no-all-versions "$name" 2>/dev/null | sed -n 's/^Description\(-en\)\{0,1\}: //p' | head -n1)
       printf -v row '  %s%-*s%s  %s%-18s%s %s' "$B" "$namew" "$name" "$N" "$D" "$ver" "$N" "$desc"
       note_row "$row"
@@ -842,7 +842,7 @@ apt_review_install() {
   local deps=$((${#inst[@]} - ${#missing[@]}))
   if ((deps > 0)); then
     local dep_list
-    dep_list=$(for line in "${inst[@]}"; do n=${line%% *}; printf '%s\n' "${missing[@]}" | grep -qx "$n" || printf '%s ' "$n"; done)
+    dep_list=$(for line in "${inst[@]}"; do n=${line%% *}; grep -qx "$n" < <(printf '%s\n' "${missing[@]}") || printf '%s ' "$n"; done)
     local dep_text="plus $deps supporting package(s): $dep_list"
     if ((TUI_ON)); then
       # On a small screen, name the count and keep the full list in the log rather than overflowing.
@@ -877,7 +877,7 @@ apt_review_install() {
 configure() {
   [[ -n $PORT ]] || ask PORT "Port for the web interface?" "$DEFAULT_PORT"
   [[ $PORT =~ ^[0-9]+$ ]] && ((PORT >= 1 && PORT <= 65535)) || die "Invalid port: $PORT"
-  if ss -Hltn "sport = :$PORT" 2>/dev/null | grep -q .; then
+  if [[ -n $(ss -Hltn "sport = :$PORT" 2>/dev/null) ]]; then
     die "Port $PORT is already in use" "Choose another with --port, or stop whatever is using it."
   fi
   ((TUI_ON)) || printf '\n'
@@ -982,17 +982,17 @@ pip_probe() {
   n=$(tail -c +"$PIP_FROM" "$LOG_FILE" | grep -c '^Collecting ' || true)
   ((PIP_TOTAL > 0)) || PIP_TOTAL=1
   ACT_PCT=$((n * 90 / PIP_TOTAL)); ((ACT_PCT <= 90)) || ACT_PCT=90
-  if tail -c +"$PIP_FROM" "$LOG_FILE" | grep -q '^Installing collected packages'; then ACT_PCT=95; fi
+  if grep -q '^Installing collected packages' < <(tail -c +"$PIP_FROM" "$LOG_FILE"); then ACT_PCT=95; fi
 }
 
 ensure_database() {
   systemctl enable --now postgresql >>"$LOG_FILE" 2>&1 || die "Could not start PostgreSQL"
   local i
   for i in $(seq 1 30); do runuser -u postgres -- pg_isready -q 2>/dev/null && break; sleep 1; done
-  if ! runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='$APP_USER'" | grep -q 1; then
+  if [[ $(runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='$APP_USER'") != *1* ]]; then
     run "Creating database role $APP_USER" runuser -u postgres -- createuser "$APP_USER"
   fi
-  if ! runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_database WHERE datname='$DB_NAME'" | grep -q 1; then
+  if [[ $(runuser -u postgres -- psql -tAc "SELECT 1 FROM pg_database WHERE datname='$DB_NAME'") != *1* ]]; then
     run "Creating database $DB_NAME" runuser -u postgres -- createdb -O "$APP_USER" "$DB_NAME"
   fi
   local pgv; pgv=$(runuser -u postgres -- psql -tAc 'SHOW server_version' | cut -d' ' -f1)
@@ -1298,7 +1298,7 @@ PY
 
 backup_network_config() {
   install -d -m 700 "$CONF_BACKUP"
-  rm -f "$CONF_BACKUP"/*
+  rm -f "${CONF_BACKUP:?}"/*
   cp -p "$ENV_FILE" "$CONF_BACKUP/env"
   [[ -f $NGINX_SITE ]] && cp -p "$NGINX_SITE" "$CONF_BACKUP/nginx-site"
   [[ -f $CF_CREDENTIALS ]] && cp -p "$CF_CREDENTIALS" "$CONF_BACKUP/cf-credentials"
@@ -2278,7 +2278,7 @@ sensor_access() {  # the app reads sensors attached to the Pi (I2C bus, serial p
   local g
   for g in i2c dialout; do
     getent group "$g" >/dev/null 2>&1 || continue
-    id -nG "$APP_USER" 2>/dev/null | tr ' ' '\n' | grep -qx "$g" && continue
+    [[ " $(id -nG "$APP_USER" 2>/dev/null) " == *" $g "* ]] && continue
     usermod -aG "$g" "$APP_USER" >>"$LOG_FILE" 2>&1 && log "sensors: added $APP_USER to the $g group (to read sensors on the Pi)"
   done
 }
@@ -2878,7 +2878,7 @@ mt_add_repo() {  # Meshtastic's apt repository for this Debian release, with its
 }
 
 mt_apt_install() {
-  if dpkg-query -W -f='${Status}' meshtasticd 2>/dev/null | grep -q "ok installed"; then return 0; fi
+  if [[ $(dpkg-query -W -f='${Status}' meshtasticd 2>/dev/null) == *"ok installed"* ]]; then return 0; fi
   if ((CONFIG_MODE)) || ((ASSUME_YES)); then
     run_bg "Refreshing package lists" apt-get update || { HAT_PROBLEM="apt-get update failed (check internet access)"; return 1; }
     run_bg "Installing meshtasticd" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends meshtasticd ||
