@@ -97,6 +97,37 @@ async def test_setup_token_file_written_and_removed(client, native):
     assert not f.exists()
 
 
+async def test_setup_token_survives_a_restart(client, native, monkeypatch):
+    """The installer shows the token, then may ask for a reboot: it has to keep working."""
+    from app.api.auth import SetupToken
+
+    monkeypatch.setattr(get_settings(), "setup_token", None)
+    monkeypatch.setattr(SetupToken, "value", None)
+    shown = SetupToken.ensure()
+    SetupToken.write_file()
+    SetupToken.value = None  # a new process
+    assert SetupToken.ensure() == shown
+    # Once setup is completed the token is gone for good.
+    SetupToken.clear()
+    assert SetupToken.ensure() != shown
+
+
+async def test_wizard_says_where_the_setup_token_is(client, monkeypatch, tmp_path):
+    wrong = {"setup_token": "wrong", "username": "owner", "password": PASSWORD, "radio": {"mode": "none"}}
+    assert (await client.get("/api/setup/status")).json()["native_install"] is False
+    r = await client.post("/api/setup", headers=HEADERS, json=wrong)
+    assert r.status_code == 403 and "server log" in r.json()["detail"]
+
+    monkeypatch.setattr(get_settings(), "install_kind", "native")
+    monkeypatch.setattr(get_settings(), "state_dir", str(tmp_path))
+    assert (await client.get("/api/setup/status")).json()["native_install"] is True
+    r = await client.post("/api/setup", headers=HEADERS, json=wrong)
+    assert r.status_code == 403 and "sudo meshhome setup-token" in r.json()["detail"]
+
+    await do_setup(client, mode="none")
+    assert (await client.get("/api/setup/status")).json()["native_install"] is False
+
+
 async def test_installed_release_notes_when_up_to_date(client, monkeypatch):
     calls = []
 

@@ -46,6 +46,7 @@ pipes, and `--plain` get plain line-by-line output instead.
 7. **Set up the database:** a local PostgreSQL database, reached as the app's OS user, so there's no
    password.
 8. **Start the service** and show the address to open and the **first-run setup token**.
+   `sudo meshhome setup-token` shows it again; it stays the same until setup is completed.
 9. **Radio HAT (optional, Raspberry Pi 4/5):** see [Radio HAT](#radio-hat-on-the-pi).
 10. **HTTPS (optional):** see [HTTPS](#https).
 11. **Automatic security updates (optional, recommended):** turns on Debian's `unattended-upgrades` so

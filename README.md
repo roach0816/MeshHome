@@ -163,8 +163,9 @@ The full walkthrough is in [Kubernetes install](docs/install-kubernetes.md).
 
 ## First-run setup
 
-The first visit opens a short wizard. Enter the **setup token** printed by the server, which proves
-you control the server so nobody else on your network can claim the app first. Then create the owner
+The first visit opens a short wizard. Enter the **setup token** printed by the server (on a
+Raspberry Pi or Debian install, `sudo meshhome setup-token` shows it again), which proves you
+control the server so nobody else on your network can claim the app first. Then create the owner
 account and choose the radio: **MeshCore TCP** (address and port), the **radio HAT** on a Pi,
 **Simulated** to explore, or **Decide later**. Moving from another installation? Choose **Restore a
 backup instead**.

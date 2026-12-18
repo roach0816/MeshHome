@@ -73,6 +73,7 @@ export function SetupWizard() {
   const [touched, setTouched] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const setupStatus = useSetupStatus();
+  const nativeInstall = !!setupStatus.data?.native_install;
   const hatReady = !!setupStatus.data?.radio_hat_ready;
   const hatTech: RadioTech = setupStatus.data?.radio_hat_firmware === "meshtastic" ? "meshtastic" : "meshcore";
   // The HAT runs one technology: offered for that one.
@@ -167,11 +168,21 @@ export function SetupWizard() {
                 <div className="space-y-2">
                   <h2 className="text-lg font-semibold">Confirm you own this server</h2>
                   <p className="text-sm text-muted">
-                    The server printed a one-time <strong className="text-ink">setup token</strong> in its log when it
-                    started. This stops anyone else on your network from claiming the app first.
+                    {nativeInstall ? (
+                      <>
+                        The installer showed a one-time <strong className="text-ink">setup token</strong> when it
+                        finished. To see it again, run this on the server.
+                      </>
+                    ) : (
+                      <>
+                        The server printed a one-time <strong className="text-ink">setup token</strong> in its log when
+                        it started. If the log shows more than one, use the last.
+                      </>
+                    )}{" "}
+                    The token stops anyone else on your network from claiming the app first.
                   </p>
                   <pre className="overflow-x-auto rounded-lg bg-surface-2 px-3 py-2 text-xs text-muted">
-                    docker compose logs app | grep -A3 "setup token"
+                    {nativeInstall ? "sudo meshhome setup-token" : 'docker compose logs app | grep -A3 "setup token"'}
                   </pre>
                 </div>
                 <Field
@@ -179,7 +190,7 @@ export function SetupWizard() {
                   htmlFor="token"
                   error={
                     touched && !token.trim()
-                      ? "Enter the token from the server log"
+                      ? "Enter the setup token"
                       : tokenRejected
                         ? submit.error?.message
                         : null

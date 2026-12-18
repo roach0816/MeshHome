@@ -11227,6 +11227,11 @@
             ],
             "title": "Release Url"
           },
+          "native_install": {
+            "type": "boolean",
+            "title": "Native Install",
+            "default": false
+          },
           "radio_hat_ready": {
             "type": "boolean",
             "title": "Radio Hat Ready",

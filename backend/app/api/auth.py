@@ -47,8 +47,23 @@ class SetupToken:
     @classmethod
     def ensure(cls) -> str:
         if cls.value is None:
-            cls.value = get_settings().setup_token or secrets.token_urlsafe(12)
+            cls.value = get_settings().setup_token or cls._read_file() or secrets.token_urlsafe(12)
         return cls.value
+
+    @classmethod
+    def _read_file(cls) -> str | None:
+        """Native installs: the token from an earlier start, so the one the installer showed still
+        works after a restart (setting up a radio HAT asks for one before the wizard is opened)."""
+        path = cls._file()
+        if path is None:
+            return None
+        try:
+            return path.read_text().strip() or None
+        except FileNotFoundError:
+            return None
+        except (OSError, UnicodeDecodeError) as exc:
+            log.warning("could not read setup token file: %s", exc)
+            return None
 
     @classmethod
     def clear(cls) -> None:
@@ -77,6 +92,13 @@ class SetupToken:
             log.warning("could not write setup token file: %s", exc)
 
 
+def setup_token_error() -> str:
+    """The wizard looks for "setup token" in this to go back to its first step."""
+    if radio_hat.native():
+        return "Setup token is incorrect — run sudo meshhome setup-token on the server to see it"
+    return "Setup token is incorrect — copy the latest one from the server log"
+
+
 def _check_password(v: str) -> str:
     if len(v) < MIN_PASSWORD_LENGTH:
         raise ValueError(f"Password must be at least {MIN_PASSWORD_LENGTH} characters")
@@ -89,6 +111,9 @@ class SetupStatus(BaseModel):
     needs_setup: bool
     version: str
     release_url: str | None = None
+    # Installed with install.sh: the wizard says how to see the setup token there. Only reported
+    # until setup is completed.
+    native_install: bool = False
     # The installer set up a radio HAT on this Pi, so the wizard can offer it.
     radio_hat_ready: bool = False
     # What it runs ("meshcore" | "meshtastic"): the technology MeshHome runs with it.
@@ -162,6 +187,7 @@ async def setup_status(db: AsyncSession = Depends(get_db)) -> SetupStatus:
         needs_setup=needs_setup,
         version=APP_VERSION,
         release_url=template.replace("{version}", APP_VERSION) if template else None,
+        native_install=needs_setup and radio_hat.native(),
         radio_hat_ready=hat_ready,
         radio_hat_firmware=hat_fw if hat_ready else None,
     )
@@ -179,9 +205,7 @@ async def run_setup(
     expected = SetupToken.value
     if expected is None or not constant_time_equals(body.setup_token.strip(), expected):
         setup_failures.hit(ip)
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN, "Setup token is incorrect — copy it from the server log"
-        )
+        raise HTTPException(status.HTTP_403_FORBIDDEN, setup_token_error())
     if body.radio.mode == "tcp" and not body.radio.host:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Enter the radio's IP address or hostname")
     if body.radio.mode == "hat" and not radio_hat.native():

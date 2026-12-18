@@ -385,6 +385,7 @@ export interface SetupStatus {
   needs_setup: boolean;
   version: string;
   release_url: string | null;
+  native_install?: boolean;
   radio_hat_ready?: boolean;
   /** What the HAT runs: MeshHome runs the same. */
   radio_hat_firmware?: RadioTech | null;

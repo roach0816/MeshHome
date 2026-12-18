@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.auth import SetupToken, setup_failures
+from app.api.auth import SetupToken, setup_failures, setup_token_error
 from app.api.deps import (
     AuthContext,
     client_ip,
@@ -94,9 +94,7 @@ async def _restore_auth(request: Request, db: AsyncSession) -> str:
     given = request.headers.get("x-setup-token", "").strip()
     if expected is None or not given or not constant_time_equals(given, expected):
         setup_failures.hit(ip)
-        raise HTTPException(
-            status.HTTP_403_FORBIDDEN, "Setup token is incorrect — copy it from the server log"
-        )
+        raise HTTPException(status.HTTP_403_FORBIDDEN, setup_token_error())
     return "setup"
 
 
