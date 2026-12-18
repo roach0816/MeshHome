@@ -68,6 +68,7 @@ use_layout() {  # use_layout new|legacy — point every name at one layout
   NGINX_ENABLED=/etc/nginx/sites-enabled/$SERVICE
   CF_CREDENTIALS=/etc/letsencrypt/$SERVICE-cloudflare.ini
   ADMIN_LOCK=/run/$SERVICE-admin.lock
+  HTTPS_ERROR=$CONF_DIR/https-error
   ACME_DIR=$CONF_DIR/acme ACME_CREDENTIALS=$CONF_DIR/acme/credentials.env ACME_DATA=$CONF_DIR/acme/data
   LEGO_DIR=/opt/$SERVICE-acme
   HAT_DIR=/opt/$SERVICE-radio HAT_DATA=/var/lib/$SERVICE-radio HAT_SERVICE=$SERVICE-radio
@@ -1217,6 +1218,8 @@ uninstall() {
 # meshhome-config path unit hands to `install.sh --apply-config`.
 DEFAULT_HTTPS_PORT=443
 DEFAULT_PROPAGATION=0  # 0: lego checks propagation itself; otherwise a fixed wait in seconds
+FALLBACK_PROPAGATION=120  # the fixed wait to retry with when that check times out (see lego_dns_check_failed)
+HTTPS_FAIL=""  # why HTTPS could not be set up, for the notice in Settings (https_failed)
 
 env_set() {  # env_set KEY VALUE — add or replace a line in the env file
   if grep -q "^$1=" "$ENV_FILE"; then
@@ -1244,8 +1247,9 @@ https_enabled() {  # older installs (v0.6.1–0.6.3) only set HTTPS_HOST
 https_packages_installed() { local m; mapfile -t m < <(missing_packages "${HTTPS_PACKAGES[@]}"); ((${#m[@]} == 0)); }
 
 write_network_snapshot() {  # non-secret view of the configuration for the app (world-readable)
-  local enabled=0 renew="" pkgs=0 client provider saved
+  local enabled=0 renew="" pkgs=0 client provider saved error=""
   https_enabled && enabled=1
+  ((enabled)) || [[ ! -f $HTTPS_ERROR ]] || error=$(cat "$HTTPS_ERROR")
   https_packages_installed && pkgs=1
   client=$(env_get ACME_CLIENT)
   provider=$(env_get ACME_PROVIDER)
@@ -1260,10 +1264,10 @@ write_network_snapshot() {  # non-secret view of the configuration for the app (
   python3 - "$NETWORK_SNAPSHOT" "$(env_get PORT)" "$(env_get HOST)" "$enabled" "$(env_get HTTPS_HOST)" \
     "$(env_get HTTPS_PORT)" "$(env_get HTTPS_REDIRECT)" "$(env_get CERTBOT_EMAIL)" "$(env_get CERTBOT_STAGING)" \
     "$(env_get CF_PROPAGATION)" "$saved" "$pkgs" "$renew" "${provider:-cloudflare}" "${client:-}" \
-    "$(env_get HTTPS_ALT_HOST)" <<'PY' || true
+    "$(env_get HTTPS_ALT_HOST)" "$error" <<'PY' || true
 import json, os, sys, time
 (path, port, host, enabled, https_host, https_port, redirect, email, staging, prop, saved, pkgs, renew,
- provider, client, alt_host) = sys.argv[1:17]
+ provider, client, alt_host, error) = sys.argv[1:18]
 def num(v, d):
     try:
         return int(v)
@@ -1286,6 +1290,7 @@ data = {
     "token_saved": saved == "cloudflare",  # API compatibility (v0.6.4 to v0.7.3)
     "https_packages_installed": pkgs == "1",
     "auto_renew": renew == "enabled",
+    "https_error": error or None,  # why the last attempt to turn HTTPS on failed
     "updated_at": time.time(),
 }
 tmp = path + ".tmp"
@@ -1294,6 +1299,13 @@ with open(tmp, "w") as f:
 os.chmod(tmp, 0o644)
 os.replace(tmp, path)
 PY
+}
+
+https_failed() {  # HTTPS was asked for but is not on: keep the reason for Settings → Network & HTTPS
+  if ! https_enabled; then
+    printf '%s\n' "${HTTPS_FAIL:-HTTPS for $NEW_HOST could not be set up. Details: $LOG_FILE}" >"$HTTPS_ERROR" || true
+  fi
+  write_network_snapshot
 }
 
 backup_network_config() {
@@ -1532,6 +1544,13 @@ retire_certbot_site() {  # retire_certbot_site HOST — stop certbot renewing a 
   rm -f "$CF_CREDENTIALS"
 }
 
+lego_dns_check_failed() {  # lego_dns_check_failed OFFSET — lego's output in the log since byte OFFSET
+  # says its own check for the validation record timed out. lego asks this network's DNS server,
+  # which may cache "no such record" or answer for the domain itself, while Let's Encrypt, which
+  # looks from the internet, would find the record. A fixed wait skips that check.
+  [[ $(tail -c +"$(($1 + 1))" "$LOG_FILE" | grep -c 'dns01: time limit exceeded') -gt 0 ]]
+}
+
 acme_renew() {  # --acme-renew: run by the renewal timer; renews when due and reloads nginx
   [[ $(env_get ACME_CLIENT) == lego ]] && https_enabled || { log "acme renew: lego not in use"; return 0; }
   local host; host=$(env_get HTTPS_HOST)
@@ -1539,14 +1558,22 @@ acme_renew() {  # --acme-renew: run by the renewal timer; renews when due and re
   # kept or restored certificate was reused): fetch the pinned, checksum-verified version first.
   lego_install >>"$LOG_FILE" 2>&1 || { log "acme renew: could not install lego"; return 1; }
   NEW_PROVIDER=$(env_get ACME_PROVIDER)
-  acme_lego_args "$host" "$(env_get CERTBOT_EMAIL)" "$(env_get CERTBOT_STAGING)" "$(env_get CF_PROPAGATION)" \
-    "$(env_get HTTPS_ALT_HOST)" || return 1
-  [[ ${1:-} == force ]] && LEGO_ARGS+=(--renew-force)
-  log "\$ lego ${LEGO_ARGS[*]}"
-  if env "$(acme_env)" "$(lego_bin)" "${LEGO_ARGS[@]}" >>"$LOG_FILE" 2>&1; then
-    log "acme renew: done for $host"
-    return 0
-  fi
+  local prop from; prop=$(env_get CF_PROPAGATION); prop=${prop:-$DEFAULT_PROPAGATION}
+  while true; do
+    acme_lego_args "$host" "$(env_get CERTBOT_EMAIL)" "$(env_get CERTBOT_STAGING)" "$prop" \
+      "$(env_get HTTPS_ALT_HOST)" || return 1
+    [[ ${1:-} == force ]] && LEGO_ARGS+=(--renew-force)
+    log "\$ lego ${LEGO_ARGS[*]}"
+    from=$(wc -c <"$LOG_FILE")
+    if env "$(acme_env)" "$(lego_bin)" "${LEGO_ARGS[@]}" >>"$LOG_FILE" 2>&1; then
+      log "acme renew: done for $host"
+      env_set CF_PROPAGATION "$prop"
+      return 0
+    fi
+    [[ $prop == 0 ]] && lego_dns_check_failed "$from" || break
+    prop=$FALLBACK_PROPAGATION
+    log "acme renew: the DNS check timed out; trying again with a fixed ${prop}s wait"
+  done
   log "acme renew: FAILED for $host"
   return 1
 }
@@ -1579,10 +1606,31 @@ obtain_certificate() {  # obtain_certificate HOST EMAIL STAGING(0/1) PROPAGATION
     for f in "${cert%.crt}".{crt,key,issuer.crt,json,pem,pfx}; do [[ -e $f ]] && mv "$f" "$aside/"; done
     log "certificate names changed: requesting a new certificate for $host${alt:+ and $alt}"
   fi
-  if ! run_quiet "Requesting a certificate from Let's Encrypt via $name ($wait)" env "$(acme_env)" "$(lego_bin)" "${LEGO_ARGS[@]}"; then
+  local msg="Requesting a certificate from Let's Encrypt via $name" got=0 dns_check=0 from
+  from=$(wc -c <"$LOG_FILE")
+  if run_bg "$msg ($wait)" env "$(acme_env)" "$(lego_bin)" "${LEGO_ARGS[@]}"; then
+    got=1
+  elif [[ ${prop:-0} == 0 ]] && lego_dns_check_failed "$from"; then
+    dns_check=1
+    info "This network's DNS server didn't show the validation record; trying again with a fixed ${FALLBACK_PROPAGATION}s wait"
+    status certificate "Your network's DNS server didn't show the validation record. Trying again with a fixed ${FALLBACK_PROPAGATION}s wait"
+    # Also what apply_network_config saves, so renewals use the wait that worked.
+    NEW_PROPAGATION=$FALLBACK_PROPAGATION
+    acme_lego_args "$host" "$email" "$staging" "$NEW_PROPAGATION" "$alt" || return 1
+    [[ $force == 1 ]] && LEGO_ARGS+=(--renew-force)
+    if run_bg "$msg (about ${NEW_PROPAGATION}s for DNS)" env "$(acme_env)" "$(lego_bin)" "${LEGO_ARGS[@]}"; then got=1; fi
+  fi
+  if ((got)); then
+    ok "$msg"
+  else
     [[ -n $aside ]] && { mv "$aside"/* "$ACME_DATA/certificates/" 2>/dev/null; rm -rf "$aside"; }
     ((TUI_ON)) || tail -n 8 "$LOG_FILE" | sed 's/^/    /' >&2
-    warn "Could not obtain a certificate. Check the $name credentials and their permissions, and that $host${alt:+ and $alt} are in zones they manage. Details: $LOG_FILE"
+    if ((dns_check)); then
+      HTTPS_FAIL="Let's Encrypt did not issue a certificate for $host. $name accepted the credentials, but the validation record could not be confirmed. Details: $LOG_FILE"
+    else
+      HTTPS_FAIL="Could not obtain a certificate for $host. Check the $name credentials and their permissions, and that $host${alt:+ and $alt} can be managed with them. Details: $LOG_FILE"
+    fi
+    warn "$HTTPS_FAIL"
     return 1
   fi
   [[ -n $aside ]] && rm -rf "$aside"
@@ -1815,6 +1863,7 @@ PY
     fi
   fi
   [[ -n $old_https_host && $old_https_host != "$NEW_HOST" ]] && log "hostname changed from $old_https_host to $NEW_HOST"
+  rm -f "$HTTPS_ERROR"
   write_network_snapshot
   return 0
 }
@@ -1941,6 +1990,7 @@ https_setup() {  # interactive (terminal) HTTPS setup; returns 1 if not set up �
   NEW_HTTPS=1 NEW_HOST=$HTTPS_HOST NEW_EMAIL=$HTTPS_EMAIL NEW_PROVIDER=$pick NEW_TOKEN=""
   if ((keep)); then NEW_CREDENTIALS=""; else NEW_CREDENTIALS=$creds; fi
   if ! apply_network_config; then
+    https_failed
     warn "HTTPS was not set up; $APP_NAME is unchanged. Try again any time with: sudo $CLI_NAME https"
     return 1
   fi
@@ -1971,7 +2021,7 @@ https_restore_kept() {  # reinstall after a plain uninstall: HTTPS is configured
 }
 
 https_disable() {
-  if ! https_enabled; then ok "HTTPS is not enabled"; return; fi
+  if ! https_enabled; then rm -f "$HTTPS_ERROR"; write_network_snapshot; ok "HTTPS is not enabled"; return; fi
   ((TUI_ON)) || printf '\n'
   note "${B}This will${N} remove the nginx site for $(env_get HTTPS_HOST) and make $APP_NAME listen on all interfaces over plain HTTP again. The certificate and saved DNS credentials are kept."
   confirm "Disable HTTPS?"
@@ -2246,7 +2296,7 @@ PY
       if apply_network_config; then
         status "done" "Settings applied — $APP_NAME is on $(public_url)"
       else
-        write_network_snapshot
+        if [[ $NEW_HTTPS == 1 ]]; then https_failed; else write_network_snapshot; fi
         status failed "Settings were not applied; the previous configuration is still in place"
         return 1
       fi ;;

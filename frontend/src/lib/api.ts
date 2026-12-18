@@ -416,6 +416,8 @@ export interface RadioHatInfo {
   model: string | null;
   board: "pi4" | "pi5" | null;
   hat_product: string | null;
+  /** The HAT's own clock chip answers: evidence that a HAT without an ID is there (null: it has no clock). */
+  hat_clock?: boolean | null;
   spi_device: boolean;
   service: { installed?: boolean; active?: boolean; state?: string; restarts?: number | null; condition_met?: boolean };
   installed_version: string | null;
@@ -504,6 +506,8 @@ export interface NetworkSnapshot {
   token_saved: boolean;
   https_packages_installed: boolean;
   auto_renew: boolean;
+  /** Why the last attempt to turn HTTPS on failed (null once it is on, or turned off on purpose). */
+  https_error?: string | null;
   updated_at: number;
 }
 

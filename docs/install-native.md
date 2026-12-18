@@ -257,7 +257,12 @@ shows the address, HTTPS status, certificate expiry, and app port. **Configureâ€
 Before anything changes, the dialog lists exactly what will happen. The change is applied by the
 root-only helper. If the app doesn't come back afterwards, the previous configuration, including
 previously saved credentials, is restored automatically. If a certificate can't be obtained, nothing
-changes, and you can retry.
+changes, and you can retry. If HTTPS couldn't be turned on, the Settings card says why.
+
+**DNS wait:** before asking Let's Encrypt to validate, lego checks that your network's DNS server shows
+the new validation record. Some (a router, Pi-hole or AdGuard Home, for example) keep answering "no
+such record" for a while, or answer for your domain themselves. When that check times out, MeshHome
+tries once more with a fixed wait of 120 seconds instead, and keeps that for renewals.
 
 HTTPS uses:
 

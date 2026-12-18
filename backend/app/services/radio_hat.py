@@ -46,6 +46,7 @@ SPIDEVS = {"rak6421": "spidev0.0", "hackergadgets-aio": "spidev1.0"}
 # The app runs with PrivateDevices=true, so its /dev never has the SPI device; sysfs still shows it.
 SPIDEV_SYSFS_DIR = "/sys/class/spidev"
 DEV_DIR = "/dev"
+RTC_SYSFS_DIR = "/sys/class/rtc"
 ACTIVE_STATES = {"checking", "installing", "rebooting"}
 STALE_AFTER = 15 * 60
 
@@ -98,6 +99,17 @@ def detected_model(product: str | None) -> str | None:
     if "rak" in p or "wismesh" in p:
         return "rak6421"
     return None
+
+
+def hat_clock_present() -> bool:
+    """The RPi-AIO's clock chip (a PCF85063A) answers. That HAT has no ID the Pi can read, so this is
+    the evidence that it is there: Linux registers the clock only after talking to the chip. Other
+    boards use the same chip, so it supports the HAT chosen at setup and never picks one."""
+    try:
+        clocks = list(Path(RTC_SYSFS_DIR).iterdir())
+    except OSError:
+        return False
+    return any((_read(str(c / "name")) or "").startswith("rtc-pcf85063") for c in clocks)
 
 
 def spi_present(model: str) -> bool:
@@ -300,6 +312,8 @@ async def info() -> dict[str, Any]:
         "model": model,
         "board": board(model),
         "hat_product": product,
+        # The HAT's own clock chip answers (the RPi-AIO only; null for a HAT without one).
+        "hat_clock": hat_clock_present() if hat == "hackergadgets-aio" else None,
         "spi_device": spi,
         "service": svc,
         "installed_version": st.get("installed_version"),

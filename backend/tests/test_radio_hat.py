@@ -337,3 +337,15 @@ def test_spi_device_follows_the_hat(native, monkeypatch):
     assert radio_hat.spi_present("rak6421") and not radio_hat.spi_present("hackergadgets-aio")
     (native / "spidev1.0").mkdir()
     assert radio_hat.spi_present("hackergadgets-aio")
+
+
+def test_hat_clock_present(monkeypatch, tmp_path):
+    monkeypatch.setattr(radio_hat, "RTC_SYSFS_DIR", str(tmp_path / "missing"))
+    assert radio_hat.hat_clock_present() is False
+    monkeypatch.setattr(radio_hat, "RTC_SYSFS_DIR", str(tmp_path))
+    (tmp_path / "rtc0").mkdir()
+    (tmp_path / "rtc0" / "name").write_text("rpi-rtc soc:rpi_rtc\n")  # the Pi 5's own
+    assert radio_hat.hat_clock_present() is False
+    (tmp_path / "rtc1").mkdir()
+    (tmp_path / "rtc1" / "name").write_text("rtc-pcf85063 1-0051\n")
+    assert radio_hat.hat_clock_present() is True

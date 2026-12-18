@@ -96,6 +96,15 @@ export function NetworkSection() {
           </div>
         )}
         {d?.configurable && !c && <p className="text-sm text-muted">Reading the current configuration from the device…</p>}
+        {c && !c.https_enabled && c.https_error && !d?.in_progress && (
+          <div className="mb-3 flex items-start gap-2 rounded-md bg-warn/10 px-3 py-2 text-sm" role="status">
+            <CircleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
+            <span className="min-w-0 break-words">
+              <span className="font-medium">HTTPS setup didn't finish, so this device stayed on plain HTTP.</span> {c.https_error}{" "}
+              Choose Configure… to try again.
+            </span>
+          </div>
+        )}
         {c && (
           <dl className="divide-y divide-line">
             <Row k="Address">
@@ -481,7 +490,7 @@ function NetworkDialog({ info, config, onClose }: { info: NetworkInfo; config: N
                 </p>
               )}
               <div className="grid gap-3 sm:grid-cols-[10rem_1fr]">
-                <Field label="DNS wait (seconds)" htmlFor="net-prop" error={errors.propagation_seconds} hint="0 = check automatically (recommended).">
+                <Field label="DNS wait (seconds)" htmlFor="net-prop" error={errors.propagation_seconds} hint="0 = check automatically, and wait 120 if that fails (recommended).">
                   <Input id="net-prop" inputMode="numeric" value={f.propagation_seconds} onChange={(e) => set("propagation_seconds", e.target.value)} />
                 </Field>
                 <div className="pt-7">

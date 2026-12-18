@@ -176,7 +176,17 @@ export function RadioHatPanel({
         <Cpu className="mt-0.5 size-4 shrink-0 text-muted" aria-hidden />
         <span>
           <span className="font-medium">{h.model ?? boardName(h.board)}</span>
-          {h.hat_product ? <> · HAT: {h.hat_product}</> : h.board ? <span className="text-muted"> · no HAT reported</span> : null}
+          {h.hat_product ? (
+            <> · HAT: {h.hat_product}</>
+          ) : h.phase !== "absent" ? (
+            // The Pi read no ID from a HAT: this is the one chosen at setup. Say what backs it up, if anything.
+            <>
+              {" "}
+              · {h.hat_model_name} <span className="text-muted">({h.hat_clock ? "chosen at setup; its clock chip is responding" : "chosen at setup; the Pi didn't read an ID from it"})</span>
+            </>
+          ) : h.board ? (
+            <span className="text-muted"> · no HAT reported</span>
+          ) : null}
         </span>
       </p>
 

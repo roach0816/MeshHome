@@ -14,6 +14,7 @@ Standard library only; must keep working on Python 3.11 (Debian 12).
 
 from __future__ import annotations
 
+import glob
 import json
 import os
 import platform
@@ -518,13 +519,19 @@ def check_radio_hat(r: Report, snap: dict | None) -> None:
         product = read_text("/proc/device-tree/hat/product").replace("\0", "").strip()
     except OSError:
         pass
+    aio = st.get("hat_model") == "hackergadgets-aio"
+    unnamed = "not reported"
+    if aio:  # it has no ID the Pi can read; its clock chip answering shows that it is there
+        clock = any(read_text(p).startswith("rtc-pcf85063") for p in glob.glob("/sys/class/rtc/rtc*/name"))
+        unnamed = "HackerGadgets RPi-AIO (chosen at setup; " + (
+            "its clock chip is responding)" if clock else "the Pi didn't read an ID from it)"
+        )
     r.row(
         INFO,
         "Hardware",
-        f"{model or 'unknown computer'} · HAT: {product or 'not reported'}",
+        f"{model or 'unknown computer'} · HAT: {product or unnamed}",
     )
-    aio = st.get("hat_model") == "hackergadgets-aio"
-    if model and not product and not aio:  # the RPi-AIO may not identify itself
+    if model and not product and not aio:
         r.row(
             WARN,
             "HAT identity",
