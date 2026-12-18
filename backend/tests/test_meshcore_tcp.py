@@ -118,52 +118,100 @@ async def test_overwrite_oldest_keeps_the_other_auto_add_bits():
     assert not any(d[0] in (0x3A, 0x3B) for d in sent)
 
 
-async def test_default_flood_scope_is_set_and_cleared_through_the_library():
-    """Saving Contacts & routing with no scope clears it ("" to the library, which fails on None)."""
-    from hashlib import sha256
+class ScopeFirmware:
+    """The companion firmware's side of the flood scope commands (MyMesh.cpp, handleCmdFrame)."""
 
-    from meshcore.commands import CommandHandler
+    def __init__(self, name: bytes = b"", key: bytes = bytes(16)):
+        from meshcore.commands import CommandHandler
 
-    from app.radio.base import RadioError
+        self.name, self.key = name, key
+        self.writes: list[bytes] = []
+        self.autoadd = 0
+        for f in (
+            "get_default_flood_scope",
+            "set_default_flood_scope",
+            "get_autoadd_config",
+            "set_autoadd_config",
+        ):
+            setattr(self, f, getattr(CommandHandler, f).__get__(self))
 
-    sent: list[bytes] = []
+    async def send(self, data, expected):
+        data = bytes(data)
+        if data[0] == 64:
+            return Event(
+                EventType.DEFAULT_FLOOD_SCOPE, {"scope_name": self.name.decode()} if self.name else {}
+            )
+        if data[0] == 63:
+            self.writes.append(data)
+            if len(data) >= 1 + 31 + 16:
+                name = data[1:32].split(b"\0")[0]
+                if not 0 < len(name) < 31:
+                    return Event(EventType.ERROR, {"error_code": 6})
+                self.name, self.key = name, data[32:48]
+            else:
+                self.name, self.key = b"", bytes(16)
+        elif data[0] == 0x3B:
+            return Event(EventType.AUTOADD_CONFIG, {"config": self.autoadd})
+        elif data[0] == 0x3A:
+            self.autoadd = data[1]
+        return Event(EventType.OK, {})
 
-    class Commands:
-        async def send(self, data, expected):
-            sent.append(bytes(data))
-            return Event(EventType.OK, {})
+    async def send_appstart(self):
+        return Event(EventType.SELF_INFO, {"name": "Home"})
 
-        async def send_appstart(self):
-            return Event(EventType.SELF_INFO, {"name": "Home"})
+    async def set_other_params_from_infos(self, infos):
+        return Event(EventType.OK, {})
 
-        async def set_other_params_from_infos(self, infos):
-            return Event(EventType.OK, {})
 
-        set_default_flood_scope = CommandHandler.set_default_flood_scope
-
+def _scope_radio(fw: ScopeFirmware) -> MeshCoreTcpRadio:
     class MC:
         is_connected = True
-        commands = Commands()
+        commands = fw
 
     radio = MeshCoreTcpRadio("radio.invalid", 5000)
     radio._mc = MC()
-    params = {"auto_add_contacts": True, "multi_acks": 0, "default_flood_scope": ""}
-    await radio.configure("behavior", params)
-    assert sent[-1][1:] == bytes(31 + 16)  # no name, no key
-    await radio.configure("behavior", {**params, "default_flood_scope": "*"})
-    assert sent[-1][1:] == bytes(31 + 16)
+    return radio
 
-    await radio.configure("behavior", {**params, "default_flood_scope": "local"})
-    assert sent[-1][1:32] == b"#local".ljust(31, b"\0")
-    assert sent[-1][32:] == sha256(b"#local").digest()[:16]
 
-    # A fault inside the library is reported as a radio error, with what was being done.
+BEHAVIOR = {"auto_add_contacts": True, "multi_acks": 0}
+
+
+async def test_default_flood_scope_is_set_and_cleared():
+    from hashlib import sha256
+
+    fw = ScopeFirmware()
+    radio = _scope_radio(fw)
+    await radio.configure("behavior", {**BEHAVIOR, "default_flood_scope": "local"})
+    assert fw.name == b"#local" and fw.key == sha256(b"#local").digest()[:16]
+    # Only the bare command clears it: a full frame with no name is an illegal argument.
+    await radio.configure("behavior", {**BEHAVIOR, "default_flood_scope": ""})
+    assert fw.name == b"" and fw.key == bytes(16) and fw.writes[-1] == b"\x3f"
+
+
+async def test_unchanged_flood_scope_is_not_written():
+    """The other settings in the section are saved without touching the scope."""
+    fw = ScopeFirmware()
+    radio = _scope_radio(fw)
+    for none in ("", "*"):
+        await radio.configure("behavior", {**BEHAVIOR, "default_flood_scope": none, "overwrite_oldest": True})
+    assert fw.writes == [] and fw.autoadd == 1
+
+    for stored in (b"#local", b"local"):  # with the library's "#", or the firmware's own without
+        fw = ScopeFirmware(stored, b"not-from-the-name"[:16])
+        await _scope_radio(fw).configure("behavior", {**BEHAVIOR, "default_flood_scope": "local"})
+        assert fw.writes == [] and fw.key == b"not-from-the-name"[:16]
+
+
+async def test_library_fault_is_reported_as_a_radio_error():
+    from app.radio.base import RadioError
+
     async def broken(_scope):
         raise TypeError("boom")
 
-    radio._mc.commands.set_default_flood_scope = broken
+    fw = ScopeFirmware()
+    fw.set_default_flood_scope = broken
     try:
-        await radio.configure("behavior", params)
+        await _scope_radio(fw).configure("behavior", {**BEHAVIOR, "default_flood_scope": "local"})
         raise AssertionError("expected RadioError")
     except RadioError as exc:
         assert "setting flood scope" in str(exc) and "TypeError" in str(exc)

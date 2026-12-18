@@ -39,11 +39,18 @@ NEIGHBOUR_PREFIX_BYTES = 4
 # Auto-add config bit 0: when the contact list is full, replace the non-favourite contact heard
 # from longest ago (otherwise new contacts are left out).
 AUTOADD_OVERWRITE_OLDEST = 0x01
+CMD_SET_DEFAULT_FLOOD_SCOPE = b"\x3f"
 
 
 def _payload(event: Any) -> dict[str, Any]:
     p = getattr(event, "payload", None)
     return p if isinstance(p, dict) else {}
+
+
+def _scope_name(event: Any) -> str:
+    """The default flood scope in a DEFAULT_FLOOD_SCOPE reply, without its "#" ("" for none): the
+    library stores the name with one, the firmware's own default has none."""
+    return str(_payload(event).get("scope_name") or "").removeprefix("#")
 
 
 def _describe(event: Any) -> str:
@@ -371,7 +378,7 @@ class MeshCoreTcpRadio(RadioAdapter):
         try:
             fres = await mc.commands.get_default_flood_scope()
             if fres is not None and fres.type == EventType.DEFAULT_FLOOD_SCOPE:
-                flood_scope = str(_payload(fres).get("scope_name") or "")
+                flood_scope = _scope_name(fres)
         except Exception:  # noqa: BLE001 - older firmware/library combinations
             flood_scope = None
 
@@ -455,6 +462,8 @@ class MeshCoreTcpRadio(RadioAdapter):
         await self._ok(mc.commands.set_other_params_from_infos(infos), "updating preferences")
 
     async def configure(self, op: str, params: dict[str, Any]) -> dict[str, Any]:
+        from meshcore import EventType
+
         mc = self._require()
         c = mc.commands
         if op == "identity":
@@ -484,11 +493,21 @@ class MeshCoreTcpRadio(RadioAdapter):
             if params.get("path_hash_mode") is not None:
                 await self._ok(c.set_path_hash_mode(params["path_hash_mode"]), "setting path hash mode")
             if params.get("default_flood_scope") is not None:
-                # "" clears it. The library pads the frame by the length of what it was given, so
-                # None fails and its other "no scope" words ("0", "*", "None") make a short frame.
+                # Only when it changes: the rest of this section is saved with it, and writing the
+                # same name again would replace a key that isn't derived from the name.
                 scope = params["default_flood_scope"]
-                scope = "" if scope in ("0", "*", "None") else scope
-                await self._ok(c.set_default_flood_scope(scope), "setting flood scope")
+                scope = "" if scope in ("0", "*", "None") else scope.removeprefix("#")
+                fres = await self._ok(c.get_default_flood_scope(), "reading the flood scope")
+                if scope != _scope_name(fres):
+                    if scope:
+                        await self._ok(c.set_default_flood_scope(scope), "setting flood scope")
+                    else:
+                        # The firmware clears it on the bare command only. The library sends a
+                        # full-length frame with an empty name, which is an illegal argument (6).
+                        await self._ok(
+                            c.send(CMD_SET_DEFAULT_FLOOD_SCOPE, [EventType.OK, EventType.ERROR]),
+                            "clearing the flood scope",
+                        )
             if params.get("overwrite_oldest") is not None:
                 # One bit of a byte whose other bits choose which contact types are auto-added
                 # in manual mode: keep those as they are.

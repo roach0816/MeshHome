@@ -529,6 +529,10 @@ die() {  # die MESSAGE [HINT] [tail] — stop; "tail" also shows the end of the 
 on_err() {
   # Command substitutions inherit this trap (set -E); let the main shell report the failure once.
   ((BASH_SUBSHELL == 0)) || return 0
+  if [[ $MODE == uninstall ]]; then
+    # The command itself is removed early on, so say how to finish without it.
+    die "Unexpected error on line $1" "To finish, run the uninstaller again: sudo bash $0 --uninstall$( ((PURGE)) && echo " --purge")"
+  fi
   die "Unexpected error on line $1" "Re-run the installer; it is safe to run again."
 }
 WORK=""
@@ -2574,17 +2578,20 @@ hat_software_names() {
 mt_installed_version() { dpkg-query -W -f='${Version}' meshtasticd 2>/dev/null || true; }
 
 mt_hat_choice() {  # "MODULE SLOT" that meshtasticd is set up for on a RAK6421 (from MeshHome's hardware file)
-  [[ -f $MT_HW_CONF ]] && sed -n 's/^# MeshHome: RAK\([0-9]*\) in IO slot \([12]\).*/\1 \2/p' "$MT_HW_CONF" | head -n1
+  [[ -f $MT_HW_CONF ]] || return 0  # nothing to report is not an error (callers run under set -e)
+  sed -n 's/^# MeshHome: RAK\([0-9]*\) in IO slot \([12]\).*/\1 \2/p' "$MT_HW_CONF" | head -n1
 }
 
 os_release() {  # os_release FIELD — from /etc/os-release (MESHHOME_OS_RELEASE: another file, for tests)
   local f; f=$(override MESHHOME_OS_RELEASE); f=${f:-/etc/os-release}
-  [[ -r $f ]] && sed -n "s/^$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}\$/\1/p" "$f" | head -n1
+  [[ -r $f ]] || return 0
+  sed -n "s/^$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}\$/\1/p" "$f" | head -n1
 }
 
 hat_installed_version() {  # the ZephCore build in use: VERSION (RAK6421) or VERSION+MODEL (other HATs)
   local t; t=$(readlink -f "$HAT_DIR/zephcore" 2>/dev/null || true)
-  [[ -n $t && -f $t ]] && basename "$t" | sed 's/^zephcore-//'
+  [[ -n $t && -f $t ]] || return 0  # not installed: prints nothing, and is not an error
+  basename "$t" | sed 's/^zephcore-//'
 }
 
 zc_build() {  # the ZephCore build this release pins for the HAT: named like hat_installed_version
